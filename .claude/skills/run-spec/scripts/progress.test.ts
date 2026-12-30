@@ -566,8 +566,13 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
       activity("codex", false);
       assert.match(await view(), /<h1>工单都关了，还没开 PR<\/h1>/);
       for (const state of ["CLOSED", "OPEN"]) {
-        save(github, { ...closed, prs: [{ state, url: "https://github.com/sample/example/pull/9", body: "Closes #7" }] });
-        assert.match(await view(), state === "OPEN" ? /等你合并/ : /还没开 PR/);
+        save(github, { ...closed, prs: [{ state, url: "https://github.com/sample/example/pull/9", body: "Closes #7\n\n### 遗留清单\n\n| 遗留 | 怎么触发 |\n|---|---|\n| 甲 | 先 a 后 b |\n| 乙 | 断电 |\n" }] });
+        const html = await view();
+        assert.match(html, state === "OPEN" ? /等你合并/ : /还没开 PR/);
+        if (state === "OPEN") {
+          assert.match(html, /没修的 2 条/);
+          assert.deepEqual((await page(bid)).end.left, ["甲；先 a 后 b", "乙；断电"]);
+        }
       }
       save(join(root, "fail-pr"), "");
       assert.match(await view(), /暂时查不到 PR 状态/);

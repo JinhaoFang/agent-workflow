@@ -66,9 +66,13 @@ export const section = (body: string, name: string) => {
   if (i < 0) return [];
   const rest = rows.slice(i + 1),
     end = rest.findIndex((l) => /^#{1,6} /.test(l));
-  return rest
-    .slice(0, end < 0 ? undefined : end)
-    .map((l) => l.trim().replace(/^(?:[-*]|\d+[.)、])\s*/, ""))
+  const lines = rest.slice(0, end < 0 ? undefined : end).map((l) => l.trim());
+  const rule = (l = "") => l.includes("|") && /^[|:\s-]*-[|:\s-]*$/.test(l);
+  return lines
+    .filter((l, n) => !rule(l) && !rule(lines[n + 1]))
+    .map((l) => l.startsWith("|")
+      ? l.replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim()).join("；")
+      : l.replace(/^(?:[-*]|\d+[.)、])\s*/, ""))
     .filter(Boolean);
 };
 function holdsLog(pid: number, path: string) {
