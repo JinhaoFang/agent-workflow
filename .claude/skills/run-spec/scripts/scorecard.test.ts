@@ -512,6 +512,55 @@ test("类别只用现有指令判断，损坏输入和无效参数退出2，帮�
   } finally { f.cleanup(); }
 });
 
+test("会话跨块的中文、长行和正在写入的末行不改变统计或无 ID 事件的去重", () => {
+  const f = fixture();
+  try {
+    const path = f.claude;
+    const match = { type: "assistant", timestamp: at(0), padding: "", message: { model: "跨块模型", id: "a", usage: { input_tokens: 7, output_tokens: 1 }, content: [] } };
+    match.padding = " ".repeat(65535 - Buffer.byteLength(JSON.stringify(match).split(match.message.model)[0]));
+    const user = { type: "user", timestamp: at(3), message: { content: "长正文".repeat(350000) } };
+    const lines = [JSON.stringify(match), JSON.stringify(user), JSON.stringify(user), JSON.stringify({ ...user, message: { content: "另一条正文" } })];
+    const complete = lines.join("\r\n");
+    for (const end of ["", '\r\n{"type":"user","message":"未写完']) {
+      f.write(path, complete + end);
+      const result = f.run(["scorecard", "2", "--session", path]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.equal(card.userInterventions.value, 2);
+      assert.equal(card.mainSessions[0].actualModel, match.message.model);
+      assert.deepEqual(card.mainSessions[0].usage, tokens(7, 0, 1));
+    }
+    for (const bad of ['{"type":oops}\n', '[]\n', 'not-json']) {
+      f.write(path, complete + "\n" + bad);
+      assert.equal(f.run(["scorecard", "2", "--session", path]).status, 2);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("派发原始日志跳过坏行，统一事件只统计换行封口的完整记录", () => {
+  const f = fixture();
+  try {
+    const long = "图".repeat(1024 * 1024);
+    const raw = join(f.records, "gh-5.log");
+    const events = join(f.records, "gh-5.events.jsonl");
+    f.write(raw, ["{bad}", JSON.stringify({ type: "thread.started", thread_id: "engineering", data: long }), JSON.stringify({ type: "item.started", item: { type: "command_execution", id: "甲" } })].join("\n"));
+    utimesSync(raw, new Date(at(52)), new Date(at(52)));
+    const turns = () => {
+      const result = f.run(["scorecard", "2"]);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout).cockpit.seats.find((item: { seat: string }) => item.seat === "engineering").usage.value.turns;
+    };
+    assert.equal(turns(), 1);
+    const line = (id: string) => JSON.stringify({ kind: "tool", phase: "start", at: at(3), id, args: long });
+    for (const tail of ['{"kind":', line("丙")]) {
+      f.write(events, line("甲") + "\n" + line("乙") + "\r\n" + tail);
+      assert.equal(turns(), 2);
+    }
+    f.write(events, line("甲") + "\n{bad}\n");
+    assert.equal(f.run(["scorecard", "2"]).status, 2);
+  } finally { f.cleanup(); }
+});
+
 test("wrapped patch、长元数据、未知类别和启动故障按实际记录处理", () => {
   const f = fixture();
   try {

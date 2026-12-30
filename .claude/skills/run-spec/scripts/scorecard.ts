@@ -15,7 +15,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CheckFailure, entry, gh, github, type Command, type Values } from "./shared.ts";
-import { claudeTokens, codexSessions, codexTokens, inWindow, jsonLines, lane, loadSession, mainRoot, minutes, read, sessionTokens, sourceSnapshot, registerRecordBindings, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
+import { statRows } from "./scorecard-input.ts";
+import { claudeTokens, codexSessions, codexTokens, inWindow, lane, loadSession, mainRoot, minutes, read, sessionTokens, sourceSnapshot, registerRecordBindings, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
 
 type Metric<T> = { value: T | null; reason: string | null };
 type Missing = { field: string; reason: string };
@@ -216,22 +217,12 @@ const firstEdit = (session: CodexSession): { at: string; input: number | null } 
     const at = timestamp(event.timestamp);
     if (event.type !== "response_item" || !item) continue;
     if (at && ["function_call", "custom_tool_call"].includes(item.type) &&
-      (/(^|\.)apply_patch$/.test(item.name ?? "") || /\btools\.apply_patch\s*\(/.test(item.arguments ?? item.input ?? ""))) calls.set(item.call_id, { at, input });
-    if (["function_call_output", "custom_tool_call_output"].includes(item.type) && calls.has(item.call_id)) {
-      const output = typeof item.output === "string" ? item.output : JSON.stringify(item.output);
-      if (/Success\. Updated the following files|"(?:exit_code|exitCode)"\s*:\s*0|Script completed/.test(output) &&
-        !/Failed to apply|Invalid patch|"isError"\s*:\s*true/.test(output)) return calls.get(item.call_id)!;
-    }
+      (/(^|\.)apply_patch$/.test(item.name ?? "") || item.wrappedPatch)) calls.set(item.call_id, { at, input });
+    if (["function_call_output", "custom_tool_call_output"].includes(item.type) && calls.has(item.call_id) && item.patchSucceeded) return calls.get(item.call_id)!;
   }
   return null;
 };
 
-
-const userText = (value: unknown): string => typeof value === "string"
-  ? value
-  : Array.isArray(value)
-    ? value.map((part) => typeof part === "string" ? part : part?.text ?? "").join("\n")
-    : "";
 
 const seatTupleKey = (row: {
   seat: string;
@@ -439,28 +430,24 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     const savedRows: Json[] = [];
     if (framework === "pi") {
       for (const file of new Set([...item.files.values()].map((file) => join(dirname(file), `${item.name}.pi-sessions`)))) {
-        if (existsSync(file)) for (const child of readdirSync(file)) if (child.endsWith(".jsonl")) savedRows.push(...jsonLines(read(join(file, child))));
+        if (existsSync(file)) for (const child of readdirSync(file)) if (child.endsWith(".jsonl")) for (const row of statRows(join(file, child), "session")) savedRows.push(row);
       }
     }
     const transcript = metadata.sessionPath ?? metadata.transcriptPath ?? metadata.sessionId ?? metadata.conversationId;
-    const transcriptRows = framework === "agy" && typeof transcript === "string" && existsSync(sessionPath(transcript)) ? jsonLines(read(sessionPath(transcript))) : [];
-    const promptParts = item.ambiguity ? [] : [
-      ...linked.flatMap((session) => session.events.filter((event) => event.type === "response_item" && event.payload?.role === "user").map((event) => userText(event.payload.content))),
-      ...transcriptRows.filter((row) => row.type === "USER_INPUT").map((row) => userText(row.content)),
-      ...savedRows.filter((row) => row.type === "message" && row.message?.role === "user").map((row) => userText(row.message?.content)),
-      ...item.raw.filter((row) => row.type === "user" && !row.isCompactSummary && !row.isVisibleInTranscriptOnly).map((row) => userText(row.message?.content ?? row.content)),
-    ];
-    const prompts = promptParts.join("\n");
-    const category = item.kind === "review" ? "审查" : item.kind === "auxiliary" ? "辅助" : /这是原地续做：|--resume 原地续做/.test(prompts) ? "续做" : /这是返工派发：/.test(prompts) ? "返工" : item.name === `gh-${item.ticket}` ? "首次" : null;
+    const transcriptRows = framework === "agy" && typeof transcript === "string" && existsSync(sessionPath(transcript)) ? [...statRows(sessionPath(transcript), "session")] : [];
+    const prompted = (kind: string) => !item.ambiguity && (
+      linked.some((session) => session.events.some((row) => row.type === "response_item" && row.promptKind === kind)) ||
+      transcriptRows.some((row) => row.type === "USER_INPUT" && row.promptKind === kind) ||
+      savedRows.some((row) => row.type === "message" && row.promptKind === kind) ||
+      item.raw.some((row) => row.type === "user" && row.promptKind === kind));
+    const category = item.kind === "review" ? "审查" : item.kind === "auxiliary" ? "辅助" : prompted("续做") ? "续做" : prompted("返工") ? "返工" : item.name === `gh-${item.ticket}` ? "首次" : null;
     const usages = linked.map((session) => sessionTokens(session, window));
     const normalized = summary || "usage" in metadata;
     const tokens = normalized ? codexTokens(metadata.usage ? { input_tokens: metadata.usage.input, cached_input_tokens: metadata.usage.cached, output_tokens: metadata.usage.output } : undefined) : linked.length && usages.every((value) => value !== null) ? sumTokens(usages as Tokens[]) : null;
     const interval = span(item.start, item.end);
     const readOnly = metadata.permission === "read-only" || ["review", "research", "spec-review"].includes(seat);
-    const writeRows = savedRows.length ? [...savedRows] : transcriptRows.length ? [...transcriptRows] : [...item.raw];
-    const unified = read(item.files.get(".events.jsonl") ?? "");
-    const unifiedRows = item.ambiguity ? [] : jsonLines(unified.slice(0, unified.lastIndexOf("\n") + 1));
-    writeRows.push(...unifiedRows);
+    const unifiedRows = item.ambiguity ? [] : [...statRows(item.files.get(".events.jsonl") ?? "", "sealed")];
+    const writeRows = (savedRows.length ? savedRows : transcriptRows.length ? transcriptRows : item.raw).concat(unifiedRows);
     writeRows.sort((a, b) => (timestamp(a.created_at ?? a.timestamp ?? a._at ?? a.at) ?? "").localeCompare(timestamp(b.created_at ?? b.timestamp ?? b._at ?? b.at) ?? ""));
     const turns = item.ambiguity ? null : dispatchTurns(unifiedRows, item.raw, savedRows, transcriptRows, framework, linked, { startedAt: item.start, cutoffAt: item.end });
     const edit = readOnly ? undefined : (framework === "codex" ? linked.flatMap((session) => {
