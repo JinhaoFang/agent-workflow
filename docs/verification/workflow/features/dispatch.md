@@ -8,6 +8,7 @@
 | dispatch.2 | Claude 的相同设置正确 | 同上；实际强度未知保留 null |
 | dispatch.3 | pi 的相同设置正确 | 同上；只读依赖工具限制和提示，按 doctor 的权限损失解释 |
 | dispatch.4 | agy 的相同设置正确 | 同上；只读依赖非破坏权限与提示约束，按 doctor 的权限损失解释，并可在 `transcript.jsonl` 核对会话轨迹 |
+| dispatch.5 | `run --ref` 预览列出 `<仓库目录>.worktrees/` 下的临时路径、固定的提交和安装命令，`git worktree list` 不变 | 跑完或中断后，临时路径、worktree 登记和派发进程都不在了，记录和验收产物在主工作区 |
 
 ## 用户从哪里进入
 
@@ -26,6 +27,12 @@
    ```
 
    四次退出 0；每份输出显示对应框架、research 席位、read-only、角色为工程负责人，模型／强度及来源符合本机配置，任务全文正确，并打印「不启动模型、不写记录或关联」。模型或强度为框架默认是有效设置，不等于已测出实际模型。
+   `dispatch.5` 用同一个任务加 `--ref HEAD` 预览一次，前后各跑一次 `git worktree list` 比较：
+
+   ```bash
+   ./docs/verification/workflow/record.mjs --out "$WORKFLOW_EVIDENCE_ROOT/dispatch/ref" -- node .claude/skills/run-spec/scripts/tickets.ts run '只读阅读 README.md，概括本仓库两个主要技能的用途。' --seat research --ref HEAD --name verification-workflow-ref --dry-run
+   ```
+
 3. 对照源码核对隔离约定，作为预览的补充：`dispatch/codex.ts`、`dispatch/claude.ts`、`dispatch/pi.ts`、`dispatch/agy.ts` 各自通过 `isolationArgs()` 或运行期技能配置显式屏蔽 `run-spec`、`setup-run-spec` 并保留其余技能。源码定位命令：
 
    ```bash
