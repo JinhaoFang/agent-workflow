@@ -457,9 +457,9 @@ setInterval(async () => {
     if (!result.ok) return;
     const verifying = await result.json();
     if (document.hidden || s !== page || s.verifying === verifying) return;
+    if (!verifying) return await refresh();
     s = { ...page, verifying, stopped: false };
     draw(true);
-    if (!verifying) await refresh();
   } catch {}
 }, 3000);
 document.addEventListener("visibilitychange", refresh);

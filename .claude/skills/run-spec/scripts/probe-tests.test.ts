@@ -38,6 +38,34 @@ fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(fs.readFileSync('rules
   return { cwd, git, write, read, run, command, seen, clean };
 }
 
+test("外部 Git 定位变量不传给副本，测试写索引不改变用户暂存内容，保留配置和认证", t => {
+  const f = fixture(t);
+  f.git("add", "rules.py");
+  f.write("rules.py", "x = 6 + 1\n");
+  const keys = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"];
+  const env = { ...process.env, ...Object.fromEntries(keys.map(key => [key, "invalid"])),
+    GIT_INDEX_FILE: join(f.cwd, ".git/index"), GIT_CONFIG_COUNT: "0", GIT_SSH_COMMAND: "fixture" };
+  f.write("test.cjs", `const env = process.env;
+if (${JSON.stringify([...keys, "GIT_INDEX_FILE"])}.some(key => key in env) || env.GIT_CONFIG_COUNT !== '0' || env.GIT_SSH_COMMAND !== 'fixture') process.exit(1);
+require('node:child_process').execFileSync('git', ['add', 'rules.py']);`);
+  const result = spawnSync(process.execPath, [...cli, "rules.py", ...f.command], { cwd: f.cwd, env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /测试没发现的改动：[1-9]/);
+  assert.equal(f.git("show", ":rules.py").toString(), original);
+  assert.equal(f.read(), "x = 6 + 1\n");
+});
+
+test("基线失败用例在长输出开头，保留用例名和末尾诊断", t => {
+  const f = fixture(t);
+  f.write("test.cjs", `console.log('TAP version 13\\n# Subtest: 价格计算\\nnot ok 1 - 价格计算');
+console.log('ok 2 - 通过'.repeat(1000)); console.log('末尾诊断'); process.exitCode = 1;`);
+  const result = f.run("rules.py", ...f.command);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /失败用例：价格计算/);
+  assert.match(result.stderr, /末尾诊断/);
+  assert.doesNotMatch(result.stderr, /TAP version/);
+});
+
 test("副本缺少忽略文件时提示对照和处理方法，基线只跑一次；参数错误不启动", t => {
   const f = fixture(t);
   const help = f.run("--help");
@@ -52,6 +80,7 @@ test("副本缺少忽略文件时提示对照和处理方法，基线只跑一�
   const result = f.run("rules.py", ...f.command);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /出错：.*副本.*原始测试未通过.*当前工作区.*忽略.*对照.*symlinkDirectories/);
+  assert.doesNotMatch(result.stderr, /失败用例：/);
   assert.equal(readFileSync(f.seen, "utf8"), JSON.stringify(original) + "\n");
   f.clean();
 });

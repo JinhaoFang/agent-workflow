@@ -2078,6 +2078,39 @@ module.exports = 41;`, f.tree(22));
   }
 });
 
+test("批量 land：候选提交把只读资料的父目录换成软链接，不向工作区外接线", { skip: process.platform === "win32" }, () => {
+  const f = batchFixture("linked-parent");
+  try {
+    const outside = join(f.temporary, "outside");
+    const tree = f.tree(22);
+    mkdirSync(outside);
+    rmSync(join(tree, "out"), { recursive: true });
+    symlinkSync(outside, join(tree, "out"), "dir");
+    f.git(["add", "-f", "out"], tree);
+    f.git(["commit", "-m", "替换资料父目录"], tree);
+    const original = f.heads();
+    const result = f.run(["land", "21", "22"], 1);
+    assert.match(result.stderr, /软链接父目录不能是链接/);
+    assert.deepEqual(readdirSync(outside), []);
+    f.unchanged(original);
+  } finally { f.cleanup(); }
+});
+
+for (const phase of ["install", "verify"]) {
+  test(`批量 land：${phase} 改写受版本管理的文件，整批停止且不推送`, () => {
+    const f = batchFixture(`dirty-${phase}`);
+    try {
+      const script = `${phase}.cjs`;
+      f.commit(script, readFileSync(join(f.root, script), "utf8") + `\nfs.appendFileSync('ticket.txt', '改写');`, f.tree(22));
+      const original = f.heads();
+      const result = f.run(["land", "21", "22"], 1);
+      assert.equal(existsSync(f.env.COUNTER), phase === "verify");
+      assert.match(result.stderr, phase === "install" ? /批量工作区不再是干净的候选提交/ : /验证后 worktree 不干净/);
+      f.unchanged(original);
+    } finally { f.cleanup(); }
+  });
+}
+
 test("批量 land：验证失败后原分支可分别合并", () => {
   const f = batchFixture("split");
   try {

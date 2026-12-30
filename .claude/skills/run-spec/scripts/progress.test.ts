@@ -341,6 +341,7 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
     const render = async (timeline = false, id = aid, ticket = "11") => {
       const html = await shell(id);
       const listeners = new Map<string, (...args: any[]) => Promise<void>>();
+      const pendingSnapshots: string[] = [];
       const app = { innerHTML: "" }, content = { innerHTML: "" };
       let open = false, requests = 0, y = 80;
       const drawer = {
@@ -364,10 +365,14 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
         scrollTo: (_: number, top: number) => { y = top; },
         addEventListener() {},
         setInterval(fn: () => Promise<void>, ms: number) { listeners.set(String(ms), fn); },
-        fetch(path: string) { requests++; return fetch(new URL(path, url)); },
+        fetch(path: string) {
+          requests++;
+          if (path.startsWith("/snapshot")) pendingSnapshots.push(app.innerHTML);
+          return fetch(new URL(path, url));
+        },
       });
       if (ticket) await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: ticket } }) } });
-      return { app, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
+      return { app, pendingSnapshots, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
     };
     await t.test("验收评论显示标题、条目和正文，转义 HTML", async () => {
       const { drawer } = await render();
@@ -664,6 +669,7 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
         }
         assert.equal(job.exitCode, args[0] === "land" ? 1 : 7, output);
         await ui.listeners.get("3000")!();
+        assert.match(ui.pendingSnapshots.at(-1)!, /<h1>正在验证<\/h1>/);
         assert.match(ui.app.innerHTML, /可能在等你/);
       });
       save(config, original);

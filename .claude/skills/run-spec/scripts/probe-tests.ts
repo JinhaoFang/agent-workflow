@@ -1,12 +1,14 @@
 /** probe-tests：在调用处选行，临时副本内安装、抽样和运行测试。同一副本逐处改坏，每次从原文开始。 */
 import { spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { commandText } from "./dispatch/watchdog.ts";
 import { mutated, sample, targets, type Change } from "./probe-sample.ts";
 import { CheckFailure, dispatchConfig, entry, git, reportError, type Command } from "./shared.ts";
 import { reapProbes, runInWorktree, temporaryPlan } from "./temporary-worktree.ts";
+import { fileLines } from "./scorecard-input.ts";
+import { failedTestNames } from "./verification-evidence.ts";
 import { installWorktree } from "./worktree-preparation.ts";
 
 export function probeInstruction(root: string) {
@@ -36,14 +38,12 @@ async function probe({ cwd, selected, command, count, seed, automatic, started }
   }
   function interrupt() { interrupted = true; kill(); }
   async function run(timeout: number, baseline = false) {
+    const log = baseline ? join(git(root, ["rev-parse", "--absolute-git-dir"]), "probe.log") : "";
+    const fd = log ? openSync(log, "wx", 0o600) : undefined;
     const child = spawn(command[0], command.slice(1), {
-      cwd: testDirectory, detached: process.platform !== "win32", stdio: baseline ? ["ignore", "pipe", "pipe"] : "ignore",
+      cwd: testDirectory, detached: process.platform !== "win32", stdio: fd === undefined ? "ignore" : ["ignore", fd, fd],
       env: { ...process.env, PWD: testDirectory, PYTHONDONTWRITEBYTECODE: "1", PYTHONPYCACHEPREFIX: join(root, ".probe-cache") },
     });
-    let output = "";
-    for (const stream of [child.stdout, child.stderr]) {
-      stream?.setEncoding("utf8").on("data", text => { output = (output + text).slice(-4096); });
-    }
     pid = child.pid;
     let expired = false;
     const timer = setTimeout(() => { expired = true; kill(); }, timeout);
@@ -53,14 +53,23 @@ async function probe({ cwd, selected, command, count, seed, automatic, started }
         child.once("exit", resolve);
       });
       if (interrupted) throw new CheckFailure("收到中断信号，停止抽样");
-      if (baseline && status !== 0 && output) console.error(output);
+      if (log && status !== 0) {
+        let tail = "";
+        function* lines() {
+          for (const { text, terminated } of fileLines(log)) {
+            tail = (tail + text + (terminated ? "\n" : "")).slice(-4096);
+            yield text;
+          }
+        }
+        const names = failedTestNames(lines());
+        if (tail) console.error(names.length ? `${tail}\n失败用例：${names.join("、")}` : tail);
+      }
       if (expired) console.log(baseline ? "原始测试超时" : "测试超时，算作发现");
       return !expired && status === 0;
     } finally {
       clearTimeout(timer);
-      child.stdout?.destroy();
-      child.stderr?.destroy();
       pid = undefined;
+      if (fd !== undefined) { closeSync(fd); unlinkSync(log); }
     }
   }
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "disconnect"]) process.on(signal, interrupt);
