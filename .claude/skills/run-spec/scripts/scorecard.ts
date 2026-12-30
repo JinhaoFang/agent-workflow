@@ -404,7 +404,11 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     const interval = span(row.verification.startedAt, row.verification.finishedAt);
     if (!interval || !["full", "static"].includes(row.layer) || !Number.isFinite(row.queuedMinutes) || row.queuedMinutes < 0 || !Number.isInteger(row.verification.exitCode))
       throw new Error("验证台账字段无效，请核对 verify --help。");
-    return { layer: row.layer, target: row.target, caller: row.caller, branch: row.branch, ...interval, queuedMinutes: row.queuedMinutes, minutes: minutes(interval), exitCode: row.verification.exitCode };
+    let batch = row;
+    while (batch.target?.kind !== "tickets" && batch.parentInvocationId) batch = identities.get(batch.parentInvocationId)![0];
+    return { layer: row.layer, target: row.target, caller: row.caller, branch: row.branch,
+      ...(batch.target?.kind === "tickets" ? { batchInvocationId: batch.invocationId } : {}),
+      ...interval, queuedMinutes: row.queuedMinutes, minutes: minutes(interval), exitCode: row.verification.exitCode };
   }) ?? null;
   const verification = metric("verification", checks ? { runs: checks, fullCount: checks.filter((row) => row.layer === "full").length,
     fullMinutes: checks.filter((row) => row.layer === "full").reduce((sum, row) => sum + row.minutes, 0), staticCount: checks.filter((row) => row.layer === "static").length } : null, verificationReason);
@@ -414,8 +418,10 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     const key = ({ rebase: "rebaseConflict", install: "installFailure", verify: "verificationFailure", push: "pushFailure" } as const)[row.stopReason?.step as "rebase"] ?? "other";
     reasonCounts[key]++;
   }
-  const merges = metric("merges", sources.ledger ? { landCount: sources.ledger.filter((row) => row.caller === "land").length,
-    fullVerificationFailures: sources.ledger.filter((row) => row.caller === "land" && row.layer === "full" && row.verification && row.verification.exitCode !== 0).length, stops: reasonCounts } : null, "未记录：缺少验证台账");
+  const lands = sources.ledger?.filter((row) => row.caller === "land");
+  const batches = lands?.filter((row) => row.target?.kind === "tickets").map((row) => ({ invocationId: row.invocationId, tickets: row.target.numbers, exitCode: row.exitCode }));
+  const merges = metric("merges", lands ? { landCount: lands.length, ...(batches?.length ? { batches } : {}),
+    fullVerificationFailures: lands.filter((row) => row.layer === "full" && row.verification && row.verification.exitCode !== 0).length, stops: reasonCounts } : null, "未记录：缺少验证台账");
   const index = codexSessions();
   const selected = new Map<string, CodexSession>();
   const dispatches = sources.dispatches.map((item) => {

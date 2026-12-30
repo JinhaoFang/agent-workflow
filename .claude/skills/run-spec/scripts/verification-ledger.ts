@@ -19,6 +19,7 @@ import { runVerification } from "./verification-lock.ts";
 
 type Target =
   | { kind: "main" }
+  | { kind: "tickets"; numbers: number[] }
   | { kind: "ticket" | "pr"; number: number };
 type Caller = "verify" | "land" | "pr-check";
 const invocationKey = "RUN_SPEC_VERIFICATION_INVOCATION";
@@ -38,7 +39,7 @@ const parentInvocation = (root: string): string | null => {
 const verificationBranch = (root: string, target: Target): string | null => {
   if (target.kind === "ticket") return `ticket/${target.number}`;
   try {
-    if (target.kind === "main") {
+    if (target.kind === "main" || target.kind === "tickets") {
       const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
       return branch && branch !== "HEAD" ? branch : null;
     }

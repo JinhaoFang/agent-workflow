@@ -1,95 +1,28 @@
 /**
- * Land command: export landCommand for CLI registration. Use dispatch config,
- * rebase, reinstall and verify before fast-forwarding and pushing origin, then copy
- * ticket records and QA before removing its tree. Git rebase head-name
- * identifies an interrupted ticket rebase; reruns continue staged resolutions
- * with GIT_EDITOR=true. Unresolved conflicts exit with 1. A journal in the
- * common git directory records the verified commit before merge and completed
- * cleanup steps. Reruns confirm commit ancestry before resuming; journals
- * survive worktree/branch deletion and never dirty the checkout.
- * Installation output is buffered and replayed on failure. No installation
- * journal state is needed: every unmerged attempt installs after rebase.
- * Each installation attempt updates its private ignored-file snapshot without
- * absorbing preexisting artifacts. Before tree removal, move unknown ignored
- * leaves into the ticket's sibling .kept directory and print a bounded summary.
- * Missing original snapshots retain other ignored leaves, including on retries.
- * Before retention, compare current record/QA leaves against the main copies.
- * Refresh changed/missing copies, including new leaves on retries; failed
- * refreshes remain protected. Dry runs compare the same leaves and report
- * structural copy blockers, otherwise assuming planned copies succeed.
- * Installation/verification apply verificationEnv; verification shares the
- * repository mutex when exclusiveVerification is enabled.
- * disposableIgnored discards matched ignored leaves outside .codex-runs and
- * the current spec's QA directory at retention; matching and counts are also
- * available in dry runs, with [] preserving v3.
- * Append one main-owned ledger entry per attempt, including the step and
- * diagnostic when stopped; record actual verification separately from retries.
- * Choose a verification layer after rebase using --no-renames paths; journal
- * its integration base and layer so static-only success never replaces full.
+ * land 命令入口：单张沿用原 worktree 变基及单张日志，批量在隔离工作区组装。
+ * 验证和收尾共用 land-steps。每次调用只给主工作区写一条台账，预览不写。
  */
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readlinkSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import {
-  artifactLeaves,
-  keepIgnoredArtifacts,
-  prepareInstallationSnapshot,
-} from "./ignored-artifacts.ts";
-import {
-  entry,
-  CheckFailure,
-  dispatchConfig,
-  git,
-  github,
-  matchesRecord,
-  ticketIntegration,
-  verificationEnvironment,
-  type Command,
-  type Values,
-} from "./shared.ts";
-import {
-  withVerificationRecord,
-  verificationLedgerHelp,
-  type VerificationAttempt,
-} from "./verification-ledger.ts";
-import {
-  printVerificationLayer,
-  selectVerification,
-  type VerificationLayer,
-} from "./verification-layer.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { landBatch } from "./land-batch.ts";
+import { install, rebaseDirectory, registeredTree, saveJournal, ticketCleanup, verifySelected } from "./land-steps.ts";
+import { entry, CheckFailure, dispatchConfig, git, github, ticketIntegration, type Command, type Values } from "./shared.ts";
+import { withVerificationRecord, verificationLedgerHelp, type VerificationAttempt } from "./verification-ledger.ts";
+import { selectVerification, type VerificationLayer } from "./verification-layer.ts";
 
 const land = async (values: Values, numbers: number[]): Promise<void> => {
+  if (new Set(numbers).size !== numbers.length) throw new Error("工单号不能重复");
   const checkout = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
-  const root = git(checkout, ["worktree", "list", "--porcelain"])
-    .split("\n")[0]
-    .slice(9);
-  const ticket = numbers[0];
-  await withVerificationRecord(
-    root,
-    "land",
-    { kind: "ticket", number: ticket },
-    Boolean(values["dry-run"]),
-    (attempt) => landAttempt(values, checkout, root, ticket, attempt),
-  );
+  const root = git(checkout, ["worktree", "list", "--porcelain"]).split("\n")[0].slice(9);
+  const batch = numbers.length > 1;
+  await withVerificationRecord(root, "land", batch ? { kind: "tickets", numbers } : { kind: "ticket", number: numbers[0] },
+    Boolean(values["dry-run"]), (attempt) => batch ? landBatch(values, checkout, root, numbers, attempt)
+      : landAttempt(values, checkout, root, numbers[0], attempt));
 };
 
 const landAttempt = async (
-  values: Values,
-  checkout: string,
-  root: string,
-  ticket: number,
-  attempt: VerificationAttempt,
+  values: Values, checkout: string, root: string, ticket: number, attempt: VerificationAttempt,
 ): Promise<void> => {
   const config = dispatchConfig(checkout);
   const { endpoint } = github(true);
@@ -98,265 +31,72 @@ const landAttempt = async (
   const worktree = `${root}.worktrees/${ticket}`;
   if (git(root, ["branch", "--show-current"]) !== integration)
     throw new CheckFailure(`主工作区必须在集成分支 ${integration} 上`);
-  if (git(root, ["status", "--porcelain"]))
-    throw new CheckFailure(`主工作区不干净：${root}`);
-  const registered = git(root, ["worktree", "list", "--porcelain"])
-    .split("\n\n")
-    .some((block) => block.split("\n").includes(`worktree ${worktree}`));
-  const journalFile = resolve(
-    root,
-    git(root, ["rev-parse", "--git-common-dir"]),
-    "run-spec-land",
-    `${ticket}.json`,
-  );
+  if (git(root, ["status", "--porcelain"])) throw new CheckFailure(`主工作区不干净：${root}`);
+  const registered = registeredTree(root, worktree);
+  const journalFile = resolve(root, git(root, ["rev-parse", "--git-common-dir"]), "run-spec-land", `${ticket}.json`);
   type LandJournal = {
-    integration: string;
-    commit: string;
-    base?: string;
-    layer?: VerificationLayer;
-    pushedHead?: string;
-    copied?: boolean;
-    copiedPaths?: string[];
+    integration: string; commit: string; base?: string; layer?: VerificationLayer;
+    pushedHead?: string; copied?: boolean; copiedPaths?: string[];
   };
-  let journal: LandJournal | undefined = existsSync(journalFile)
-    ? JSON.parse(readFileSync(journalFile, "utf8"))
-    : undefined;
+  let journal: LandJournal | undefined = existsSync(journalFile) ? JSON.parse(readFileSync(journalFile, "utf8")) : undefined;
   const branchExists = Boolean(git(root, ["branch", "--list", branch]));
-  const merged = Boolean(
-    journal &&
-    journal.integration === integration &&
+  const merged = Boolean(journal && journal.integration === integration &&
     (!branchExists || git(root, ["rev-parse", branch]) === journal.commit) &&
-    git(root, ["rev-list", "--count", `${integration}..${journal.commit}`]) ===
-      "0",
-  );
-  const saveJournal = (): void => {
-    mkdirSync(resolve(journalFile, ".."), { recursive: true });
-    const temporary = `${journalFile}.${process.pid}.tmp`;
-    try {
-      writeFileSync(temporary, JSON.stringify(journal));
-      renameSync(temporary, journalFile);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
-  };
+    git(root, ["rev-list", "--count", `${integration}..${journal.commit}`]) === "0");
+  const save = () => saveJournal(journalFile, journal);
   const selection = () => selectVerification(config, root, {
     base: merged ? journal!.base ?? integration : integration,
     head: merged ? journal!.commit : branch,
   });
-  const verifySelected = async (cwd: string): Promise<VerificationLayer> => {
-    const selected = selection();
-    printVerificationLayer(config, selected);
-    attempt.layer = selected.layer;
-    const [program, ...args] = selected.command;
-    const verification = await attempt.run(
-      checkout,
-      selected.layer === "full" && config.exclusiveVerification,
-      program,
-      args,
-      {
-        cwd,
-        env: { ...process.env, ...verificationEnvironment(config, root) },
-        stdio: "inherit",
-      },
-    );
-    if (verification.error || verification.signal)
-      throw new Error(merged
-        ? "验证命令运行出错；未继续清理，worktree 已保留"
-        : "验证命令运行出错；未合并，worktree 已保留");
-    if (verification.status !== 0)
-      throw new CheckFailure(merged
-        ? "验证未通过；未继续清理，worktree 已保留"
-        : "验证未通过；未合并，worktree 已保留");
-    if (git(cwd, ["status", "--porcelain"]))
-      throw new CheckFailure(`验证后 worktree 不干净；未合并：${cwd}`);
-    console.log("验证已通过");
-    return selected.layer;
-  };
+  const verify = (cwd: string) => verifySelected(config, root, checkout, cwd, selection(), attempt, merged);
   let rebase: string | undefined;
-  if (!merged && (!registered || !existsSync(worktree)))
-    throw new CheckFailure(`工单 worktree 不存在：${worktree}`);
+  if (!merged && (!registered || !existsSync(worktree))) throw new CheckFailure(`工单 worktree 不存在：${worktree}`);
   if (registered && existsSync(worktree)) {
-    rebase = ["rebase-merge", "rebase-apply"]
-      .map((name) =>
-        resolve(worktree, git(worktree, ["rev-parse", "--git-path", name])),
-      )
-      .find(existsSync);
+    rebase = rebaseDirectory(worktree);
     if (rebase) {
       attempt.step = "rebase";
-      if (
-        merged ||
-        readFileSync(join(rebase, "head-name"), "utf8").trim() !==
-          `refs/heads/${branch}`
-      )
+      if (merged || readFileSync(join(rebase, "head-name"), "utf8").trim() !== `refs/heads/${branch}`)
         throw new CheckFailure(`进行中的 rebase 不属于 ${branch}，请先处理`);
       if (git(worktree, ["diff", "--name-only", "--diff-filter=U"]))
-        throw new CheckFailure(
-          `rebase 冲突尚未解决：${worktree}。请解决冲突并用 git add 暂存，再重跑 land ${ticket}；也可在该目录手动 git rebase --continue 后重跑。`,
-        );
-      if (
-        git(worktree, ["diff", "--name-only"]) ||
-        git(worktree, ["ls-files", "--others", "--exclude-standard"])
-      )
-        throw new CheckFailure(
-          `rebase 的修改尚未暂存或有未跟踪文件：${worktree}，请处理后重跑 land ${ticket}`,
-        );
+        throw new CheckFailure(`rebase 冲突尚未解决：${worktree}。请解决冲突并用 git add 暂存，再重跑 land ${ticket}；也可在该目录手动 git rebase --continue 后重跑。`);
+      if (git(worktree, ["diff", "--name-only"]) || git(worktree, ["ls-files", "--others", "--exclude-standard"]))
+        throw new CheckFailure(`rebase 的修改尚未暂存或有未跟踪文件：${worktree}，请处理后重跑 land ${ticket}`);
     } else {
-      if (git(worktree, ["branch", "--show-current"]) !== branch)
-        throw new CheckFailure(`worktree 分支必须是 ${branch}：${worktree}`);
-      if (git(worktree, ["status", "--porcelain"]))
-        throw new CheckFailure(`worktree 不干净：${worktree}`);
+      if (git(worktree, ["branch", "--show-current"]) !== branch) throw new CheckFailure(`worktree 分支必须是 ${branch}：${worktree}`);
+      if (git(worktree, ["status", "--porcelain"])) throw new CheckFailure(`worktree 不干净：${worktree}`);
     }
   } else if (merged && (registered || existsSync(worktree))) {
     throw new CheckFailure(`工单 worktree 状态不一致，请先处理：${worktree}`);
   }
-  if (
-    !merged &&
-    git(root, ["rev-list", "--count", `${integration}..${branch}`]) === "0"
-  )
+  if (!merged && git(root, ["rev-list", "--count", `${integration}..${branch}`]) === "0")
     throw new CheckFailure(`${branch} 相对 ${integration} 没有新提交`);
   if (merged && !journal?.copied && !existsSync(worktree))
-    throw new CheckFailure(
-      `派发记录和验收产物尚未复制，但工单 worktree 不存在：${worktree}`,
-    );
-  const specArtifacts = join(config.acceptanceRoot, `spec-${spec}`);
+    throw new CheckFailure(`派发记录和验收产物尚未复制，但工单 worktree 不存在：${worktree}`);
   attempt.step = "preflight";
-  const artifacts = join(specArtifacts, String(ticket));
-  const records = join(worktree, ".codex-runs");
-  const names = existsSync(records)
-    ? readdirSync(records).filter((name) => matchesRecord(name, `gh-${ticket}`))
-    : [];
-  const copyPaths = () =>
-    artifactLeaves(worktree, [
-      ...names.map((name) => `.codex-runs/${name}`),
-      artifacts,
-    ]);
-  const checkedCopyPaths = (dryRun: boolean): string[] => {
-    const copied: string[] = [];
-    for (const path of copyPaths()) {
-      const source = join(worktree, path);
-      const target = join(root, path);
-      const matchesCopy = (): boolean => {
-        try {
-          const from = lstatSync(source);
-          const to = lstatSync(target);
-          if (from.isSymbolicLink())
-            return (
-              to.isSymbolicLink() &&
-              readlinkSync(source) === readlinkSync(target)
-            );
-          if (from.isDirectory()) return to.isDirectory();
-          return (
-            from.isFile() &&
-            to.isFile() &&
-            readFileSync(source).equals(readFileSync(target))
-          );
-        } catch {
-          return false;
-        }
-      };
-      if (matchesCopy()) {
-        copied.push(path);
-        continue;
-      }
-      try {
-        let parent = dirname(target);
-        while (!existsSync(parent)) parent = dirname(parent);
-        if (!lstatSync(parent).isDirectory())
-          throw new Error("主工作区副本的父路径不是目录");
-        if (
-          existsSync(target) &&
-          lstatSync(source).isDirectory() !== lstatSync(target).isDirectory()
-        )
-          throw new Error("主工作区副本与源条目的文件类型不一致");
-        if (!dryRun) {
-          mkdirSync(dirname(target), { recursive: true });
-          cpSync(source, target, { recursive: true, verbatimSymlinks: true });
-          if (!matchesCopy()) throw new Error("复制后内容仍不一致");
-        }
-        copied.push(path);
-        console.log(
-          `${dryRun ? "将重新复制" : "已重新复制"}：${path} → ${target}`,
-        );
-      } catch (error) {
-        console.log(
-          `重新复制失败，${dryRun ? "将移入" : "移入"}保留目录：${path}（${(error as Error).message}）`,
-        );
-      }
-    }
-    return copied;
-  };
+  const cleanup = ticketCleanup(config, root, spec, ticket);
   if (values["dry-run"]) {
     console.log(`合并计划：#${ticket} → ${integration}（主工作区 ${root}）`);
     if (merged) {
       if (journal!.layer === "static" && selection().layer === "full") {
         console.log("工单已合入，但之前只通过静态检查；将补跑完整验证后再续做");
         console.log(`验证命令（${registered ? worktree : root}）：${JSON.stringify(selection().command)}`);
-      } else
-        console.log("工单已合入，rebase、安装、验证和快进合并已完成，跳过");
-    }
-    else {
-      console.log(
-        `${rebase ? "继续已有 rebase，再" : "在 worktree"} rebase 到 ${integration}：${worktree}`,
-      );
-      console.log(
-        `安装命令（${worktree}）：${JSON.stringify(config.installCommand)}`,
-      );
-      console.log(
-        `验证命令（${worktree}）：${JSON.stringify(selection().command)}${config.staticCheckCommand ? "（rebase 后按路径选层）" : ""}`,
-      );
+      } else console.log("工单已合入，rebase、安装、验证和快进合并已完成，跳过");
+    } else {
+      console.log(`${rebase ? "继续已有 rebase，再" : "在 worktree"} rebase 到 ${integration}：${worktree}`);
+      console.log(`安装命令（${worktree}）：${JSON.stringify(config.installCommand)}`);
+      console.log(`验证命令（${worktree}）：${JSON.stringify(selection().command)}${config.staticCheckCommand ? "（rebase 后按路径选层）" : ""}`);
       console.log(`主工作区快进合并 ${branch}`);
     }
-    console.log(
-      merged && journal!.pushedHead === git(root, ["rev-parse", integration])
-        ? "推送已完成，跳过"
-        : `推送：${JSON.stringify(["git", "push", "-u", "origin", integration])}`,
-    );
-    if (merged && journal!.copied)
-      console.log("复制派发记录和验收产物已完成，跳过");
-    else {
-      console.log(
-        `复制派发记录：${names.join("、") || "无"} → ${join(root, ".codex-runs")}`,
-      );
-      console.log(
-        `复制验收产物：${join(worktree, artifacts)} → ${join(root, artifacts)}`,
-      );
-    }
-    if (registered && existsSync(worktree))
-      keepIgnoredArtifacts(
-        worktree,
-        config.symlinkDirectories,
-        `${root}.worktrees/.kept/${ticket}`,
-        true,
-        merged && journal!.copied ? checkedCopyPaths(true) : copyPaths(),
-        config.disposableIgnored,
-        [".codex-runs", specArtifacts],
-      );
-    console.log(
-      !registered && !existsSync(worktree)
-        ? "删除 worktree 已完成，跳过"
-        : `删除 worktree：${worktree}`,
-    );
-    console.log(branchExists ? `删除分支：${branch}` : "删除分支已完成，跳过");
+    console.log(merged && journal!.pushedHead === git(root, ["rev-parse", integration]) ? "推送已完成，跳过"
+      : `推送：${JSON.stringify(["git", "push", "-u", "origin", integration])}`);
+    cleanup.preview(registered, branchExists, Boolean(merged && journal!.copied));
     return;
   }
   const runRebase = (args: string[]): void => {
-    const result = spawnSync("git", ["rebase", ...args], {
-      cwd: worktree,
-      encoding: "utf8",
-      env: { ...process.env, GIT_EDITOR: "true" },
-    });
-    if (result.error || result.signal)
-      throw new Error(`rebase 运行出错，现场已保留：${worktree}`);
+    const result = spawnSync("git", ["rebase", ...args], { cwd: worktree, encoding: "utf8", env: { ...process.env, GIT_EDITOR: "true" } });
+    if (result.error || result.signal) throw new Error(`rebase 运行出错，现场已保留：${worktree}`);
     if (result.status !== 0) {
-      const pending = ["rebase-merge", "rebase-apply"].some((name) =>
-        existsSync(
-          resolve(worktree, git(worktree, ["rev-parse", "--git-path", name])),
-        ),
-      );
-      if (pending)
-        throw new CheckFailure(
-          `rebase 未完成，现场已保留：${worktree}。请解决冲突并用 git add 暂存，再重跑 land ${ticket}；也可手动 git rebase --continue 后重跑。`,
-        );
+      if (rebaseDirectory(worktree)) throw new CheckFailure(`rebase 未完成，现场已保留：${worktree}。请解决冲突并用 git add 暂存，再重跑 land ${ticket}；也可手动 git rebase --continue 后重跑。`);
       throw new Error(`rebase 失败，现场已保留：${result.stderr.trim()}`);
     }
   };
@@ -366,56 +106,20 @@ const landAttempt = async (
     runRebase([integration]);
     console.log(`已 rebase 到 ${integration}`);
     attempt.step = "install";
-    const saveSnapshot = prepareInstallationSnapshot(
-      worktree,
-      config.symlinkDirectories,
-    );
-    const [installProgram, ...installArgs] = config.installCommand;
-    const installation = spawnSync(installProgram, installArgs, {
-      cwd: worktree,
-      env: { ...process.env, ...verificationEnvironment(config, root) },
-      stdio: ["inherit", "pipe", "pipe"],
-      encoding: "utf8",
-      maxBuffer: Infinity,
-    });
-    saveSnapshot();
-    if (
-      installation.error ||
-      installation.signal ||
-      installation.status !== 0
-    ) {
-      if (installation.stdout) process.stdout.write(installation.stdout);
-      if (installation.stderr) process.stderr.write(installation.stderr);
-      if (installation.error || installation.signal)
-        throw new Error(
-          "安装命令运行出错；未验证、未合并，worktree 已保留，请处理后重跑",
-        );
-      throw new CheckFailure(
-        "安装未通过；未验证、未合并，worktree 已保留，请处理后重跑",
-      );
-    }
-    console.log("安装命令已完成");
-    const layer = await verifySelected(worktree);
+    install(config, root, worktree, true);
+    const layer = await verify(worktree);
     attempt.step = "merge";
-    journal = {
-      integration,
-      commit: git(root, ["rev-parse", branch]),
-      base: git(root, ["rev-parse", integration]),
-      layer,
-    };
-    saveJournal();
+    journal = { integration, commit: git(root, ["rev-parse", branch]), base: git(root, ["rev-parse", integration]), layer };
+    save();
     git(root, ["merge", "--ff-only", branch]);
     console.log(`已快进合并 ${branch} → ${integration}`);
+  } else if (journal!.layer === "static" && selection().layer === "full") {
+    console.log("工单已合入，但之前只通过静态检查；补跑完整验证后再续做");
+    journal!.layer = await verify(registered ? worktree : root);
+    save();
   } else {
-    const selected = selection();
-    if (journal!.layer === "static" && selected.layer === "full") {
-      console.log("工单已合入，但之前只通过静态检查；补跑完整验证后再续做");
-      journal!.layer = await verifySelected(registered ? worktree : root);
-      saveJournal();
-    } else {
-      attempt.layer = journal!.layer ?? "full";
-      console.log("工单已合入，rebase、安装、验证和快进合并已完成，跳过");
-    }
+    attempt.layer = journal!.layer ?? "full";
+    console.log("工单已合入，rebase、安装、验证和快进合并已完成，跳过");
   }
   const head = git(root, ["rev-parse", integration]);
   if (journal!.pushedHead === head) console.log("推送已完成，跳过");
@@ -423,61 +127,28 @@ const landAttempt = async (
     attempt.step = "push";
     git(root, ["push", "-u", "origin", integration]);
     journal!.pushedHead = head;
-    saveJournal();
+    save();
     console.log(`已推送 origin/${integration}`);
   }
-  if (journal!.copied) console.log("复制派发记录和验收产物已完成，跳过");
-  else {
-    attempt.step = "copy";
-    const copiedPaths = copyPaths();
-    if (names.length) mkdirSync(join(root, ".codex-runs"), { recursive: true });
-    for (const name of names)
-      cpSync(join(records, name), join(root, ".codex-runs", name), {
-        recursive: true,
-      });
-    const source = join(worktree, artifacts);
-    if (existsSync(source)) {
-      mkdirSync(join(root, artifacts), { recursive: true });
-      cpSync(source, join(root, artifacts), { recursive: true });
-    }
+  cleanup.finish(attempt, registered, branchExists, Boolean(journal!.copied), (paths) => {
     journal!.copied = true;
-    journal!.copiedPaths = copiedPaths;
-    saveJournal();
-    console.log(
-      `已复制派发记录（${names.length} 项）和验收产物：${join(root, artifacts)}`,
-    );
-  }
-  if (!registered && !existsSync(worktree))
-    console.log("删除 worktree 已完成，跳过");
-  else {
-    attempt.step = "retain";
-    keepIgnoredArtifacts(
-      worktree,
-      config.symlinkDirectories,
-      `${root}.worktrees/.kept/${ticket}`,
-      false,
-      checkedCopyPaths(false),
-      config.disposableIgnored,
-      [".codex-runs", specArtifacts],
-    );
-    attempt.step = "remove-worktree";
-    git(root, ["worktree", "remove", worktree]);
-    console.log(`已删除 worktree：${worktree}`);
-  }
-  if (!branchExists) console.log("删除分支已完成，跳过");
-  else {
-    attempt.step = "remove-branch";
-    git(root, ["branch", "-d", branch]);
-    console.log(`已删除分支：${branch}`);
-  }
+    journal!.copiedPaths = paths;
+    save();
+  });
 };
 
 export const landCommand: Command = {
   options: {},
   positionals: 1,
+  optionalPositionals: Infinity,
   execute: land,
-  help: `${entry} land <工单> [--dry-run]
+  help: `${entry} land <工单> [工单…] [--dry-run]
 主工作区必须干净且在集成分支上；工单 worktree 干净且有新提交。
+同一 spec 多张工单按参数顺序在独立 worktree 变基，全批只安装、验证一次；逐段选层，有一段要求完整验证就整批跑完整验证。
+验证通过后只推送该批次的快进提交，再快进本地、逐张复制和清理。远端接受推送前不改本地集成分支和工单分支。
+冲突按输出在批量工作区解决并暂存，重跑原命令。验证失败可按输出单独 land；拒推后重跑，基线、工单提交和验证要求不变则跳过已通过的验证。
+批量台账 target 为 {kind:"tickets",numbers:[按顺序的工单号]}，一次调用记一行；不按工单数倍增合并调用或验证分钟。
+以下为单张工单行为：
 每次 rebase 完成后（含冲突解决后重跑），先运行配置的安装命令，再验证。
 配了 staticCheckCommand 时，用 --no-renames 比较 rebase 后 <集成分支>...<工单分支>，
 改名的两端和删除都参与；全部路径匹配 staticOnlyPaths（gitignore 模式）才只跑静态检查。
