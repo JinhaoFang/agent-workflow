@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { landBatch } from "./land-batch.ts";
-import { install, rebaseDirectory, registeredTree, saveJournal, ticketCleanup, verifySelected } from "./land-steps.ts";
+import { checkFastForward, install, rebaseDirectory, registeredTree, saveJournal, ticketCleanup, verificationSignature, verifySelected } from "./land-steps.ts";
 import { entry, CheckFailure, dispatchConfig, git, github, ticketIntegration, type Command, type Values } from "./shared.ts";
 import { withVerificationRecord, verificationLedgerHelp, type VerificationAttempt } from "./verification-ledger.ts";
 import { selectVerification, type VerificationLayer } from "./verification-layer.ts";
@@ -35,7 +35,7 @@ const landAttempt = async (
   const registered = registeredTree(root, worktree);
   const journalFile = resolve(root, git(root, ["rev-parse", "--git-common-dir"]), "run-spec-land", `${ticket}.json`);
   type LandJournal = {
-    integration: string; commit: string; base?: string; layer?: VerificationLayer;
+    integration: string; commit: string; base?: string; layer?: VerificationLayer; signature?: string;
     pushedHead?: string; copied?: boolean; copiedPaths?: string[];
   };
   let journal: LandJournal | undefined = existsSync(journalFile) ? JSON.parse(readFileSync(journalFile, "utf8")) : undefined;
@@ -105,13 +105,25 @@ const landAttempt = async (
     if (rebase) runRebase(["--continue"]);
     runRebase([integration]);
     console.log(`已 rebase 到 ${integration}`);
-    attempt.step = "install";
-    install(config, root, worktree, true);
-    const layer = await verify(worktree);
+    const commit = git(root, ["rev-parse", branch]);
+    const base = git(root, ["rev-parse", integration]);
+    if (journal?.integration === integration && journal.base === base && journal.commit === commit && journal.layer &&
+        journal.signature && journal.signature === verificationSignature(config, root, commit, selection())) {
+      attempt.layer = journal.layer;
+      console.log("提交与验证要求未变，跳过已通过的验证");
+    } else {
+      attempt.step = "install";
+      install(config, root, worktree);
+      const selected = selection();
+      const layer = await verifySelected(config, root, checkout, worktree, selected, attempt);
+      journal = { integration, commit, base, layer, signature: verificationSignature(config, root, commit, selected) };
+      save();
+    }
     attempt.step = "merge";
-    journal = { integration, commit: git(root, ["rev-parse", branch]), base: git(root, ["rev-parse", integration]), layer };
-    save();
-    git(root, ["merge", "--ff-only", branch]);
+    if (git(root, ["branch", "--show-current"]) !== integration || git(root, ["rev-parse", "HEAD"]) !== base || git(root, ["rev-parse", branch]) !== commit)
+      throw new CheckFailure("验证期间分支已变化，未快进；请核对后重跑");
+    checkFastForward(root, commit);
+    git(root, ["merge", "--no-overwrite-ignore", "--ff-only", commit]);
     console.log(`已快进合并 ${branch} → ${integration}`);
   } else if (journal!.layer === "static" && selection().layer === "full") {
     console.log("工单已合入，但之前只通过静态检查；补跑完整验证后再续做");
@@ -147,6 +159,8 @@ export const landCommand: Command = {
 同一 spec 多张工单按参数顺序在独立 worktree 变基，全批只安装、验证一次；逐段选层，有一段要求完整验证就整批跑完整验证。
 验证通过后只推送该批次的快进提交，再快进本地、逐张复制和清理。远端接受推送前不改本地集成分支和工单分支。
 冲突按输出在批量工作区解决并暂存，重跑原命令。验证失败可按输出单独 land；拒推后重跑，基线、工单提交和验证要求不变则跳过已通过的验证。
+单张和批量快进均不覆盖主工作区被忽略的本机文件；冲突时移开点名的文件，重跑原命令。
+批量工作区中本 spec 的验收产物在发布收尾后收回主工作区；同名或复制失败的副本、验证失败的产物及其他不可丢弃的忽略条目，保留在 .kept/<首张工单>/。
 批量台账 target 为 {kind:"tickets",numbers:[按顺序的工单号]}，一次调用记一行；不按工单数倍增合并调用或验证分钟。
 以下为单张工单行为：
 每次 rebase 完成后（含冲突解决后重跑），先运行配置的安装命令，再验证。

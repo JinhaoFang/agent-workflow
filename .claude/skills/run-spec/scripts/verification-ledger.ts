@@ -159,8 +159,8 @@ invocationId：本次调用的独立 UUID；parentInvocationId：同仓库父验
 startedAt、finishedAt：本次调用的起止 UTC 时间（ISO 8601）；
 queuedMinutes：实际等验证锁的分钟数，不取锁或复用已有锁时为 0；
 layer：实际选择的验证层 full（完整验证）或 static（静态检查）；pr-check 为 full；caller：verify、land 或 pr-check；
-target：对象，kind 为 main（主工作区）、ticket（工单）或 pr（PR），后两者的 number 是对应号码；
-branch：所属分支，主工作区取 git rev-parse --abbrev-ref HEAD，分离头指针时为 null；
+target：对象，kind 为 main（主工作区）、ticket（工单）、pr（PR）或 tickets（批量工单）；ticket、pr 用 number，tickets 用按参数顺序排列的 numbers；
+branch：所属分支，主工作区和批量 land 取 git rev-parse --abbrev-ref HEAD，分离头指针时为 null；
 verify <T> 和 land <T> 为 ticket/<T>；pr-check 取 PR 的 headRefName，取不到时为 null；
 评分表靠 branch 把行归到 spec。
 exitCode：子命令最终退出码；stopReason：land 停下的 {step,message}，成功或其他调用方为 null；

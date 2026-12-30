@@ -1,14 +1,16 @@
 /**
  * 单张和批量 land 共用的步骤。锁和台账只包实际验证；安装失败回放日志。
- * 收尾只从原工单 worktree 复制记录与 QA，续做时重新核对副本再执行保留策略。
+ * 逐张收尾复制原工单的记录与 QA，批量验证产物另由 land-resources 收回。
+ * 快进前只检查候选新增路径及其父路径，不遍历无关的本机缓存。
  * 日志在 git 公共目录原子替换。批量删除未变基的原分支时须核对其原始提交。
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { artifactLeaves, keepIgnoredArtifacts, prepareInstallationSnapshot } from "./ignored-artifacts.ts";
 import { CheckFailure, git, matchesRecord, verificationEnvironment, type DispatchConfig } from "./shared.ts";
-import { printVerificationLayer, type selectVerification } from "./verification-layer.ts";
+import { pathsFromGit, printVerificationLayer, type selectVerification } from "./verification-layer.ts";
 import type { VerificationAttempt } from "./verification-ledger.ts";
 
 export const saveJournal = (file: string, journal: unknown) => {
@@ -29,13 +31,29 @@ export const rebaseDirectory = (cwd: string) => ["rebase-merge", "rebase-apply"]
   .map((name) => resolve(cwd, git(cwd, ["rev-parse", "--git-path", name])))
   .find(existsSync);
 
-export const install = (config: DispatchConfig, root: string, worktree: string, snapshot: boolean) => {
-  const save = snapshot ? prepareInstallationSnapshot(worktree, config.symlinkDirectories) : undefined;
+export const checkFastForward = (root: string, tip: string) => {
+  const added = pathsFromGit(root, ["diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", "HEAD", tip, "--"]);
+  for (const path of added) {
+    let prefix = "";
+    for (const part of path.split("/")) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      const entry = lstatSync(join(root, prefix), { throwIfNoEntry: false });
+      if (!entry) break;
+      if (prefix !== path && entry.isDirectory()) continue;
+      const [local] = pathsFromGit(root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", prefix]);
+      if (local) throw new CheckFailure(`快进会覆盖主工作区的本机文件：${local}。请移开后重跑原命令`);
+      break;
+    }
+  }
+};
+
+export const install = (config: DispatchConfig, root: string, worktree: string, isolated = false) => {
+  const save = prepareInstallationSnapshot(worktree, config.symlinkDirectories, false, !isolated);
   const [program, ...args] = config.installCommand;
   const result = spawnSync(program, args, { cwd: worktree,
     env: { ...process.env, ...verificationEnvironment(config, root) },
     stdio: ["inherit", "pipe", "pipe"], encoding: "utf8", maxBuffer: Infinity });
-  save?.();
+  save();
   if (result.error || result.signal || result.status !== 0) {
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);
@@ -44,6 +62,10 @@ export const install = (config: DispatchConfig, root: string, worktree: string, 
   }
   console.log("安装命令已完成");
 };
+
+export const verificationSignature = (config: DispatchConfig, root: string, tip: string, selected: ReturnType<typeof selectVerification>) =>
+  createHash("sha256").update(JSON.stringify([tip, selected.layer, selected.command, config.installCommand,
+    config.symlinkDirectories, verificationEnvironment(config, root)])).digest("hex");
 
 export const verifySelected = async (config: DispatchConfig, root: string, checkout: string, cwd: string,
   selected: ReturnType<typeof selectVerification>, attempt: VerificationAttempt, merged = false) => {

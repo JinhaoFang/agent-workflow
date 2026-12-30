@@ -22,7 +22,7 @@ npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill se
 | `verificationCommand` | `<值>` | 完整验证的命令。`land` 合并前、`verify` 和第 1 步的基线跑它。 |
 | `installCommand` | `<值>` | 安装命令。`dispatch`、`run --ref` 新建工作区后运行，`land` 在验证之前再运行一次。 |
 | `symlinkDirectories` | `<值>` | 不进 git、但派出去的 agent 要读的目录。从主工作区软链接进 worktree，只读使用。本仓库是<说明>。 |
-| `acceptanceRoot` | `<值>` | 验收产物根目录。每张工单写到下面的 `spec-<S>/<T>/`；`land` 把它复制回主工作区，`cleanup` 整个删掉 `spec-<S>/`。其余被忽略的工单产物移到 `<仓库目录>.worktrees/.kept/<T>/`，`cleanup` 列出后删除。 |
+| `acceptanceRoot` | `<值>` | 验收产物写到 `spec-<S>/<T>/`；`land` 收回主工作区。批量验证失败或收回时重名的产物保留到 `<仓库目录>.worktrees/.kept/<首张工单>/`。`cleanup` 清理本 spec 的产物及保留目录。 |
 | `codexSandbox` | `<值>` | 可选，Codex 工程席位的权限（旧兼容项），映射见 [seats.md](seats.md)。<用户选它的理由> |
 | `workTypes` | `<名称到一句说明的对象，至少有「试跑」>` | 仓库的工作类型词表。工单正文单独一行 `工作类型：<名称>` 选席位的对应档，规则见 [seats.md](seats.md)。 |
 | `seats`、`agents` | 不写 | 仓库确有硬要求时覆盖个人的席位、框架路径和并发上限；格式和旧项 `codexConcurrency` 见 [seats.md](seats.md)。 |

@@ -1,7 +1,9 @@
 /**
  * Cleanup command: export cleanupCommand for CLI registration. List spec-owned
  * main records, QA, worktrees, local/origin ticket branches and exact <ticket>.json
- * land journals in the common git directory before deletion. Dirty/current/
+ * land journals in the common git directory before deletion. Batch journals identify
+ * the owning integration branch; keep the journal and pin with any skipped stage.
+ * Dirty/current/
  * mismatched trees and their local/origin branches are retained, with exit 1. Ticket refs
  * may be unmerged and are deleted with -D; worktree removal is never forced.
  * Query origin directly for exact child refs, without fetching. Remote deletion
@@ -17,8 +19,10 @@
  * Explicit auxiliary bindings never expand deletion; require identical main
  * copies before deleting any worktree or retained directory holding evidence.
  */
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { batchResources, withBatchLock } from "./land-resources.ts";
+import { rebaseDirectory } from "./land-steps.ts";
 import { printKeptDirectory } from "./ignored-artifacts.ts";
 import { checkScorecard } from "./scorecard.ts";
 import { assertAuxiliaryEvidencePreserved, readRecordBindings } from "./scorecard-records.ts";
@@ -35,8 +39,13 @@ import {
   type Values,
 } from "./shared.ts";
 
-const cleanup = (values: Values, numbers: number[]): void => {
+const cleanup = (values: Values, numbers: number[]) => {
   const checkout = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
+  const run = () => cleanupSpec(values, numbers[0], checkout);
+  return values["dry-run"] ? run() : withBatchLock(checkout, run);
+};
+
+const cleanupSpec = (values: Values, spec: number, checkout: string): void => {
   const config = dispatchConfig(checkout);
   const trees = git(checkout, ["worktree", "list", "--porcelain"])
     .split("\n\n")
@@ -50,7 +59,6 @@ const cleanup = (values: Values, numbers: number[]): void => {
     })
     .filter((tree) => tree.path);
   const root = trees[0].path;
-  const spec = numbers[0];
   const { endpoint, list } = github(true);
   const tickets = new Set(
     list(`${endpoint(spec)}/sub_issues`).map((child) =>
@@ -123,7 +131,37 @@ const cleanup = (values: Values, numbers: number[]): void => {
   const removable: string[] = [];
   const retained = new Set<string>();
   const skipped: string[] = [];
+  const batchStages = new Set<string>();
+  const pins = new Map<string, string>();
+  for (const name of existsSync(journals) ? readdirSync(journals, { withFileTypes: true }) : []) {
+    const key = /^batch-([0-9a-f]{64})\.json$/.exec(name.name)?.[1];
+    if (!key || !name.isFile()) continue;
+    const file = join(journals, name.name);
+    const { integration } = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof integration !== "string" || !integration.startsWith(`spec/${spec}-`)) continue;
+    const { stage, pin } = batchResources(root, key);
+    const tree = trees.find((t) => t.path === stage);
+    batchStages.add(stage);
+    let reason;
+    if (!tree && lstatSync(stage, { throwIfNoEntry: false })) reason = "路径不是已登记的 worktree";
+    if (tree) {
+      if (stage === checkout || tree.branch) reason = "当前工作区或不是分离 HEAD";
+      else if (!existsSync(stage)) reason = "worktree 路径不存在";
+      else if (rebaseDirectory(stage)) reason = "变基尚未结束";
+      else if (git(stage, ["status", "--porcelain"])) reason = "worktree 不干净";
+    }
+    if (reason) {
+      if (tree?.branch) retained.add(tree.branch.replace(/^refs\/heads\//, ""));
+      skipped.push(`跳过批量 worktree，保留 ${file} 和 ${pin}：${stage}（${reason}）`);
+      continue;
+    }
+    if (tree) removable.push(stage);
+    const head = git(root, ["for-each-ref", "--format=%(objectname)", pin]);
+    if (head) pins.set(pin, head);
+    files.push(file);
+  }
   for (const tree of trees) {
+    if (batchStages.has(tree.path)) continue;
     const ticket = [...tickets].find(
       (number) =>
         tree.branch === `refs/heads/ticket/${number}` ||
@@ -152,6 +190,7 @@ const cleanup = (values: Values, numbers: number[]): void => {
   );
   for (const file of files) console.log(`删除文件或目录：${file}`);
   for (const directory of kept) printKeptDirectory(directory);
+  for (const pin of pins.keys()) console.log(`删除批量引用：${pin}`);
   for (const tree of removable) console.log(`删除 worktree：${tree}`);
   for (const branch of deletable) console.log(`删除分支：${branch}`);
   for (const branch of deletableRemote)
@@ -170,6 +209,8 @@ const cleanup = (values: Values, numbers: number[]): void => {
   const remoteFailures: string[] = [];
   if (!values["dry-run"]) {
     for (const tree of removable) {
+      if (batchStages.has(tree) && (rebaseDirectory(tree) || git(tree, ["branch", "--show-current"])))
+        throw new CheckFailure(`批量 worktree 状态已变化，已保留：${tree}`);
       if (git(tree, ["status", "--porcelain"]))
         throw new CheckFailure(`worktree 不干净，已保留：${tree}`);
       git(root, ["worktree", "remove", tree]);
@@ -178,6 +219,10 @@ const cleanup = (values: Values, numbers: number[]): void => {
     for (const branch of deletable) {
       git(root, ["branch", "-D", branch]);
       console.log(`已删除分支：${branch}`);
+    }
+    for (const [pin, head] of pins) {
+      git(root, ["update-ref", "-d", pin, head]);
+      console.log(`已删除批量引用：${pin}`);
     }
     for (const file of files) {
       rmSync(file, { recursive: true, force: true });
@@ -208,7 +253,7 @@ export const cleanupCommand: Command = {
   help: `${entry} cleanup <spec> [--dry-run] [--no-scorecard]
 读取 spec 的全部子工单，先列清单再删除主工作区的本 spec 派发记录、
 审查记录、子工单 verify-<工单号> 验证日志、配置验收根目录下的 spec-<号>/、残留 worktree 和工单分支，
-以及 git 公共目录 run-spec-land/ 下这些子工单的续做状态文件。
+以及 git 公共目录 run-spec-land/ 下这些子工单的续做状态文件。批量日志按集成分支归属，连同对应的 refs/run-spec-land/ 引用、.land-* 工作区清理；有未结束的变基或未提交改动时三者一起保留。
 删除 <仓库目录>.worktrees/.kept/<工单>/ 中本 spec 子工单的保留目录；
 删除前列出顶层路径和文件数（每个目录最多 20 项），需要的文件请先拷回主工作区。
 直接查询 origin，清单列出并删除实际存在的本 spec 子工单远端 ticket/<号> 分支。

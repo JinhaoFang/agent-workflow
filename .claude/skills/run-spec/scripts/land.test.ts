@@ -1838,6 +1838,168 @@ else process.exitCode=91;
   return { ...f, tree, run, unchanged, finished, heads, checks, ledger, env };
 };
 
+for (const pass of [true, false]) {
+  test(`批量产物：验证${pass ? "通过" : "失败"}的证据和未声明可丢弃的文件不丢`, () => {
+    const f = batchFixture(`artifacts-${pass}`);
+    try {
+      const qa = `${f.config.acceptanceRoot}/spec-17/22`;
+      const helper = readFileSync(join(f.root, "verify.cjs"), "utf8");
+      f.commit("verify.cjs", `${helper}\nfs.mkdirSync('${qa}',{recursive:true});\nfor(const name of ['verified.tmp','result.txt']) fs.writeFileSync('${qa}/'+name,'验证现场');\nfs.writeFileSync('out/trace','诊断');fs.writeFileSync('out/cache.tmp','缓存');\nprocess.exitCode=${pass ? 0 : 1};`, f.tree(22));
+      f.commit("docs/agents/run-spec.json", JSON.stringify({ ...JSON.parse(readFileSync(f.configFile, "utf8")), disposableIgnored: ["**/*.tmp"] }));
+      const result = f.run(["land", "21", "22"], pass ? 0 : 1);
+      const kept = `${f.root}.worktrees/.kept/21`;
+      const recovered = pass ? f.root : kept;
+      assert.equal(readFileSync(join(recovered, qa, "verified.tmp"), "utf8"), "验证现场");
+      assert.equal(readFileSync(join(kept, qa, "result.txt"), "utf8"), "验证现场");
+      assert.equal(readFileSync(join(kept, "out/trace"), "utf8"), "诊断");
+      assert.ok(!existsSync(join(kept, "out/cache.tmp")) && !existsSync(join(kept, "out/steps.jsonl")));
+      if (pass) assert.equal(readFileSync(join(f.root, qa, "result.txt"), "utf8"), "产物 22");
+      else assert.ok(!existsSync(join(f.root, qa)) && result.stderr.includes(join(kept, f.config.acceptanceRoot, "spec-17")));
+      assert.equal(readFileSync(join(f.root, "out/reference/token"), "utf8"), "共享资料");
+    } finally { f.cleanup(); }
+  });
+}
+
+for (const batch of [true, false]) {
+  test(`忽略文件：${batch ? "批量" : "单张"}快进前点名冲突，移开后不重复验证`, () => {
+    const f = batchFixture(`ignored-${batch}`);
+    try {
+      const args = batch ? ["land", "21", "22"] : ["land", "21"];
+      const file = "out/.env.local";
+      writeFileSync(join(f.root, file), "只在本机");
+      writeFileSync(join(f.worktree, file), "仓库默认值");
+      f.git(["add", "-f", "--", file], f.worktree);
+      f.git(["commit", "-m", "跟踪默认值"], f.worktree);
+      const base = f.git(["rev-parse", "HEAD"]);
+      const first = f.run(args, 1);
+      assert.ok(first.stderr.includes(file), first.stderr);
+      assert.equal(readFileSync(join(f.root, file), "utf8"), "只在本机");
+      assert.equal(f.git(["rev-parse", "HEAD"]), base);
+      assert.equal(f.git(["--git-dir", f.remote, "rev-parse", f.integration]), base);
+      rmSync(join(f.root, file));
+      f.run(args);
+      assert.equal(readFileSync(join(f.root, file), "utf8"), "仓库默认值");
+      assert.equal(f.checks().length, 1);
+    } finally { f.cleanup(); }
+  });
+}
+
+for (const directoryFirst of [true, false]) {
+  test(`忽略文件：文件与目录换型时点名本机条目（${directoryFirst}）`, () => {
+    const f = batchFixture(`ignored-prefix-${directoryFirst}`);
+    try {
+      const file = "out/local [1]";
+      const local = directoryFirst ? `${file}/secret` : file;
+      const candidate = directoryFirst ? file : `${file}/new`;
+      for (const [base, path] of [[f.root, local], [f.worktree, candidate]]) {
+        mkdirSync(join(base, path, ".."), {recursive: true});
+        writeFileSync(join(base, path), path);
+      }
+      f.git(["add", "-f", "--", candidate], f.worktree);
+      f.git(["commit", "-m", "跟踪候选文件"], f.worktree);
+      const head = f.git(["rev-parse", "HEAD"]);
+      const failed = f.run(["land", "21", "22"], 1);
+      assert.ok(failed.stderr.includes(local), failed.stderr);
+      assert.equal(f.git(["--git-dir", f.remote, "rev-parse", f.integration]), head);
+      assert.equal(readFileSync(join(f.root, local), "utf8"), local);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("发布续做：不检查也不清理已收尾工单的返工现场", () => {
+  const f = batchFixture("partial-rework");
+  try {
+    const args = ["land", "21", "22"];
+    const blocker = join(f.root, f.config.acceptanceRoot, "spec-17/22");
+    mkdirSync(join(blocker, ".."), { recursive: true });
+    writeFileSync(blocker, "阻止第二张收尾");
+    f.run(args, 2);
+    assert.ok(!existsSync(f.tree(21)) && existsSync(f.tree(22)));
+    rmSync(blocker);
+    f.git(["worktree", "add", "-b", "ticket/21", f.tree(21), f.integration]);
+    f.commit("rework.txt", "新提交", f.tree(21));
+    writeFileSync(join(f.tree(21), "rework.txt"), "未提交");
+    const head = f.git(["rev-parse", "ticket/21"]);
+    f.run([...args, "--dry-run"]);
+    f.run(args);
+    assert.equal(f.git(["rev-parse", "ticket/21"]), head);
+    assert.equal(readFileSync(join(f.tree(21), "rework.txt"), "utf8"), "未提交");
+    assert.equal(readFileSync(join(blocker, "result.txt"), "utf8"), "产物 22");
+    assert.ok(!existsSync(f.tree(22)));
+    assert.equal(f.checks().length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("发布续做：整批已收尾后，只有部分成员返工不能报作新批次成功", () => {
+  const f = batchFixture("finished-rework");
+  try {
+    const args = ["land", "21", "22"];
+    f.run(args);
+    const published = f.git(["rev-parse", "HEAD"]);
+    for (const n of [21, 22]) {
+      f.git(["worktree", "add", "-b", `ticket/${n}`, f.tree(n), f.integration]);
+      f.commit(`follow-${n}.txt`, "返工", f.tree(n));
+      if (n === 21) {
+        f.run(args, 1);
+        assert.equal(f.git(["rev-parse", "HEAD"]), published);
+        assert.equal(f.checks().length, 1);
+      }
+    }
+    f.run(args);
+    assert.equal(f.checks().length, 2);
+    for (const n of [21, 22]) assert.equal(readFileSync(join(f.root, `follow-${n}.txt`), "utf8"), "返工");
+  } finally { f.cleanup(); }
+});
+
+test("批量残留：cleanup 按日志的 spec 归属清理，跳过冲突和脏工作区", () => {
+  const f = batchFixture("abandoned");
+  try {
+    f.commit("shared.txt", "第一张", f.tree(21));
+    f.commit("shared.txt", "第二张", f.tree(22));
+    f.run(["land", "21", "22"], 1);
+    const dir = join(f.root, ".git/run-spec-land");
+    const journal = join(dir, readdirSync(dir)[0]);
+    const pin = f.git(["for-each-ref", "--format=%(refname)", "refs/run-spec-land/"]);
+    const stage = f.git(["worktree", "list", "--porcelain"]).split("\n").find((s) => s.startsWith("worktree ") && s.includes("/.land-"))!.slice(9);
+    const otherKey = "9".repeat(64);
+    const otherJournal = join(dir, `batch-${otherKey}.json`);
+    const otherRef = `refs/run-spec-land/${otherKey}`;
+    const otherStage = `${f.root}.worktrees/.land-${otherKey.slice(0,16)}`;
+    writeFileSync(otherJournal, JSON.stringify({ ...JSON.parse(readFileSync(journal,"utf8")), integration: "spec/170-other" }));
+    f.git(["worktree", "add", "--detach", otherStage, "HEAD"]);
+    f.git(["update-ref", otherRef, "HEAD"]);
+    const args = ["cleanup", "17", "--no-scorecard"];
+    for (const dirty of [false, true]) {
+      if (dirty) {
+        f.git(["rebase", "--abort"], stage);
+        writeFileSync(join(stage, "dirty"), "未提交");
+      }
+      const blocked = f.run([...args, "--dry-run"], 1);
+      assert.ok(blocked.stdout.includes(stage) && blocked.stdout.includes("跳过"));
+      f.run(args, 1);
+      assert.ok(existsSync(journal) && existsSync(stage));
+      assert.ok(f.git(["for-each-ref", "--format=%(refname)", pin]));
+    }
+    rmSync(join(stage, "dirty"));
+    const preview = f.run([...args, "--dry-run"]);
+    for (const path of [stage, pin, journal]) assert.ok(preview.stdout.includes(path), path);
+    assert.ok(existsSync(journal) && existsSync(stage));
+    f.run(args);
+    assert.ok(!existsSync(stage) && !existsSync(journal));
+    assert.equal(f.git(["for-each-ref", "--format=%(refname)", "refs/run-spec-land/"]), otherRef);
+    assert.ok(existsSync(otherJournal) && existsSync(otherStage));
+  } finally { f.cleanup(); }
+});
+
+test("批量台账：公共 target 字段说明列出有序 numbers", () => {
+  const f = fixture();
+  try {
+    const result = f.run(["--help"]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /target：[^\n]*tickets[^\n]*numbers/);
+  } finally { f.cleanup(); }
+});
+
 for (const layer of ["static", "full"]) {
   test(`批量 land：逆序变基后验证一次（${layer}），独立复制收尾，评分表不倍增`, () => {
     const f = batchFixture(`success-${layer}`, layer === "static" ? "note.txt" : "result.cjs");

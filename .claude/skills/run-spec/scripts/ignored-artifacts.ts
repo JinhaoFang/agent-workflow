@@ -10,6 +10,8 @@
  * Land excludes successfully copied record/QA leaves and moves remaining leaves,
  * archiving previous copies on collisions. Summaries show at most 20 top-level
  * paths and file counts, never individual leaf names.
+ * 独立批量工作区只把安装新建的路径归入快照；收回时连安装预建的受保护路径
+ * 一起交给 recover 核对，未收回的内容照常移入保留目录。
  * Land may discard configured gitignore matches using Git's check-ignore in an
  * isolated temporary repository. Caller-selected roots (.codex-runs and the
  * current spec's QA directory for land) and copied leaves are protected; the
@@ -117,6 +119,7 @@ export const prepareInstallationSnapshot = (
   worktree: string,
   directories: string[],
   initial = false,
+  legacyIfMissing = true,
 ): (() => void) => {
   const file = snapshotFile(worktree);
   const previous = readSnapshot(file);
@@ -126,7 +129,7 @@ export const prepareInstallationSnapshot = (
   return () => {
     const snapshot: Snapshot = {
       version: 1,
-      legacy: !first && (previous?.legacy ?? true),
+      legacy: !first && (previous?.legacy ?? legacyIfMissing),
       files: ignoredFiles(worktree, directories).filter(
         (path) => installed.has(path) || !before.has(path),
       ),
@@ -144,6 +147,7 @@ export const prepareInstallationSnapshot = (
 export const ignoredArtifactPlan = (
   worktree: string,
   directories: string[],
+  protectedRoots: string[] = [],
 ) => {
   const snapshot = readSnapshot(snapshotFile(worktree));
   const legacy = !snapshot || snapshot.legacy;
@@ -151,7 +155,7 @@ export const ignoredArtifactPlan = (
   return {
     legacy,
     files: ignoredFiles(worktree, directories).filter(
-      (path) => !installed.has(path),
+      (path) => !installed.has(path) || protectedRoots.some((dir) => path === dir || path.startsWith(`${dir}/`)),
     ),
   };
 };
@@ -218,13 +222,14 @@ export const keepIgnoredArtifacts = (
   copiedPaths: string[] = [],
   patterns: string[] = [],
   protectedDirectories: string[] = [],
+  recover?: (file: string) => boolean,
 ): void => {
-  const plan = ignoredArtifactPlan(worktree, directories);
-  const copied = new Set(copiedPaths);
-  plan.files = plan.files.filter((file) => !copied.has(file));
   const protectedPaths = protectedDirectories.map((directory) =>
     relative(worktree, resolve(worktree, directory)).split(sep).join("/"),
   );
+  const plan = ignoredArtifactPlan(worktree, directories, recover ? protectedPaths : []);
+  const copied = new Set(copiedPaths);
+  plan.files = plan.files.filter((file) => !copied.has(file) && !recover?.(file));
   const discarded = disposableFiles(
     plan.files.filter(
       (file) =>
