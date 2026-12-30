@@ -31,7 +31,7 @@ npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill se
 | `exclusiveVerification` | `<true 或不写（默认 false）>` | 可选。开启后完整验证全仓库排队，一次只跑一个，执行者也通过主工作区的 `tickets.ts verify <T>` 排队。验证吃满 CPU、内存或独占端口、数据库时开。 |
 | `staticCheckCommand` | `<值或不写>` | 可选。静态检查的命令：lint、类型检查和护栏，不跑测试。配了它，执行者开发时只跑相关测试和它，完整验证由 `land` 跑一次。<用时> |
 | `staticOnlyPaths` | `<模式数组或不写（默认 []）>` | 可选，要和 `staticCheckCommand` 一起配。gitignore 写法；改动全部匹配时，`land` 和不带工单号的 `verify` 只跑静态检查；`verify <工单>` 照旧跑完整验证。按扩展名写（例如 `**/*.md`），不按目录写：目录里会被脚本读的配置不算文档。 |
-| `disposableIgnored` | `<模式数组或不写（默认 []）>` | 可选。`land` 删除 worktree 前直接删掉的被忽略文件，gitignore 写法，例如 `**/__pycache__/`、`.pytest_cache/`、`apps/*/dist/`；其余移到保留目录，派发记录和本 spec 的验收产物永远不按它删。验证会留下字节码、测试缓存、构建输出的仓库写上。 |
+| `disposableIgnored` | `<模式数组或不写（默认 []）>` | 可选。`land` 删除 worktree 前直接删掉的被忽略文件，gitignore 写法，例如 `**/__pycache__/`、`.pytest_cache/`、`apps/*/dist/`；其余移到保留目录，派发记录和本 spec 的验收产物永远不按它删。`run --ref` 的临时工作区带回证据时也按它跳过，写成 `**/*.png` 会把试跑的截图一起丢掉，尽量写到具体目录。验证会留下字节码、测试缓存、构建输出的仓库写上。 |
 
 ## 执行时要知道的其他值
 

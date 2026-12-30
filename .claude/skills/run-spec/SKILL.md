@@ -65,7 +65,7 @@ description: 执行 GitHub 上的 spec 和工单：选出可做的工单，role:
 node .claude/skills/run-spec/scripts/tickets.ts dispatch <T> [--note <补充说明> | --note-file <文件>] [--allow-push]
 ```
 
-- 中断后在原 worktree 续做加 `--resume`，其余参数和已知的坑看 `dispatch --help`。
+- 中断后在原 worktree 续做：有没提交的改动时加 `--resume`，已经提交干净的直接重新派发。其余参数和已知的坑看 `dispatch --help`。
 - 要靠整体判断验收的工单（界面、结构、行文），派发前确认写明了定稿在哪，界面要写到原型的哪几个状态；验收逐项对照。
 - 框架和模型按席位配置，工单的 `工作类型：<名称>` 选对应档；临时改用 `--help` 里的覆盖参数，理由写进补充说明（思路 2）。
 - 补充说明写工单里没有、这一次派发才有的情况：并行的工单会改同一处时，写"只加自己那一项"，最好再指定各自加在哪里；返工时写上一轮验收的问题；派发时临时做的决定。
