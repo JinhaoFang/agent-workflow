@@ -1,6 +1,6 @@
 """原型用的示例数据：把 PathJX #406 的派发、验证、审查记录和工单切成几个真实时刻，配齐页面的各种状态。
 
-输入是设计负责人整理的中间文件（/tmp/aw-v8/p2/pj.json、/tmp/aw-study/dep406.json），只在做原型时用一次；
+输入是设计负责人整理的中间文件（/tmp/aw-v8/p2/pj.json、/tmp/aw-v8/p2/aw85.json、/tmp/aw-study/dep406.json），只在做原型时用一次；
 产物是同目录的 snap.json，嵌进 index.html。五段路线的归类是手工写的。
 “还没开始”把当时已做完的 3 张也算成没做；试跑停在哪、问题和选项、“数据不全”的时间是按当时的对话整理或设定的。
 """
@@ -66,5 +66,12 @@ S.append(snap('done','全部做完',at('12-30 00:10'),ver=[],walk=walk(5,at('12-
 S.append(snap('off','会话断开',at('12-29 03:00'),off=at('12-28 23:40'),walk=walk(5,at('12-28 18:10')),rev_log=rev))
 S.append(snap('miss','数据不全',at('12-26 22:10'),now=at('12-26 22:57'),miss=at('12-26 21:40'),walk=walk(1,at('12-26 14:30'),'标注导入后数量对不上，冻结不了'),rev_log=rev))
 S.append(dict(key='empty',label='没有在做的',t=at('12-30 09:00'),past=[dict(t='PathJX 平台首版 P1A',x=at('12-30 00:40'),n=84,d=4.6),dict(t='agent-workflow v7',x=at('12-22 16:00'),n=21,d=1.2)]))
+SEAT=[('主会话','Claude Code','claude-opus-5-6',''),('工程','agy','gemini-4-neon-xhigh',''),('审查','pi','gpt-6.2-sol','xhigh'),('审查（前端）','pi','glm-5.4','xhigh'),('试跑','Codex','gpt-6.3-astra','high'),('调研','Codex','gpt-6.3-astra','medium')]
+for s in S:
+    if s['key']=='empty': continue
+    s['proj']=['PathJX','平台首版 P1A']
+    n={'工程':s['run'] and f"在做 {len(s['run'])} 张",'审查':s['rev'] and f"在审 {s['rev']} 份",'试跑':s['walk'] and s['walk']['on'] and '在跑'}
+    s['seats']=[[*x,'' if s['off'] else n.get(x[0]) or ''] for x in SEAT]
+S.insert(-1,json.load(open('/tmp/aw-v8/p2/aw85.json')))
 json.dump(S,open(__file__.rsplit('/',1)[0]+'/snap.json','w') if '/' in __file__ else open('snap.json','w'),ensure_ascii=False,separators=(',',':'))
 for s in S: print(s['label'],s.get('total'),s.get('done'),len(s.get('run',[])),s.get('rev'),len(s.get('next',[])))
