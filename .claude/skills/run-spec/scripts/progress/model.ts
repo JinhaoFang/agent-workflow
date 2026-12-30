@@ -259,14 +259,21 @@ export async function dashboard(selected: string | null) {
   }
   for (const i of issues) {
     const ds = runs.filter((r) => new RegExp(`^gh-${i.n}(?:-|$)`).test(r.name)),
-      g: Row[] = ds.map((r) => segment(r, "d"));
+      g: Row[] = ds.map((r) => segment(r, "d")),
+      latest = g.at(-1),
+      state = i.x ? "done" : latest ? "run" : "wait",
+      pending = state === "run" && !ds.some((r) => r.live)
+        ? latest?.ok ? "accept" : "resume"
+        : undefined;
     for (const [idx, r] of ds.entries()) {
       const d = g[idx];
       if (!r.live)
         ev.push({
           t: d.e,
           k: d.ok ? "done" : "fail",
-          w: d.ok ? "做完了，等验收" : "中断，要接着做",
+          w: d === latest && pending
+            ? d.ok ? "做完了，等验收" : "中断，要接着做"
+            : d.ok ? "做完" : "中断",
           n: i.n,
           name: i.t,
         });
@@ -317,20 +324,12 @@ export async function dashboard(selected: string | null) {
       startTimes.push(i.x);
       ev.push({ t: i.x, k: "merge", w: "已关闭", n: i.n, name: i.t });
     }
-    const state = i.x ? "done" : ds.some((r) => r.live) ? "run" : "wait",
-      item = { n: i.n, t: i.t, s: state };
+    const item = { n: i.n, t: i.t, s: state, pending };
     (
       groups.find((k) => !stages.length || k.name === i.stage)?.items ?? base
     ).push(item);
-    if (!i.x && state !== "run")
-      next.push({
-        ...item,
-        w: i.block.length
-          ? "等前面的工单"
-          : ds.at(-1)?.success
-            ? "等验收和合并"
-            : "可以开工",
-      });
+    if (state === "wait")
+      next.push({ ...item, w: i.block.length ? "等前面的工单" : "可以开工" });
     lanes.push({
       n: i.n,
       t: i.t,

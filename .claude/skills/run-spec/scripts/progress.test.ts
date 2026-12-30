@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import {
+  cpSync,
   mkdtempSync,
+  readFileSync,
+  renameSync,
   writeFileSync,
   mkdirSync,
   rmSync,
@@ -12,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, dirname, delimiter } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 const cli = join(import.meta.dirname, "tickets.ts");
 const save = (path: string, value: unknown) => {
@@ -30,10 +34,10 @@ const issue = (number: number, body = "", closed = false) => ({
   state: closed ? "CLOSED" : "OPEN",
   closedAt: closed ? iso(50) : null,
   blockedBy: { nodes: [] as object[] },
-  comments: { nodes: [] },
+  comments: { nodes: [] as { body: string }[] },
 });
 
-test("按请求计算跨仓库状态、会话白名单、记录经过与 GitHub 缓存，关闭后不占端口", async () => {
+test("真实进展页、跨仓库状态与会话白名单", async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "progress-test-")),
     home = join(tmp, "home"),
     dispatch = join(tmp, "dispatch"),
@@ -47,6 +51,7 @@ test("按请求计算跨仓库状态、会话白名单、记录经过与 GitHub 
   const a = issue(11, "路线：领用"),
     b = issue(12, "路线：退还", true),
     c = issue(13);
+  a.comments.nodes.push({ body: "## 验收：需返工\n- **提交**：- `abc`\n1. 复核\n正文 <script>坏()</script>" });
   c.blockedBy.nodes.push({ number: 11, state: "OPEN" });
   const spec = {
     number: 7,
@@ -205,7 +210,9 @@ test("按请求计算跨仓库状态、会话白名单、记录经过与 GitHub 
       output: "禁止泄露",
     }),
   );
-  const child = spawn(process.execPath, [cli, "progress", "--port", "0"], {
+  const install = join(tmp, "copy.worktrees/7/.claude/skills/run-spec/scripts");
+  cpSync(dirname(cli), install, { recursive: true });
+  const child = spawn(process.execPath, [join(install, "tickets.ts"), "progress", "--port", "0"], {
     cwd: tmp,
     env: {
       ...process.env,
@@ -230,14 +237,27 @@ test("按请求计算跨仓库状态、会话白名单、记录经过与 GitHub 
     );
     const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(started)?.[0];
     assert.ok(url, started);
+    const shell = (id = "") => fetch(url + (id ? "?project=" + id : "")).then((r) => r.text());
     const page = async (id = "") => {
-      const html = await (
-        await fetch(url + (id ? "?project=" + id : ""))
-      ).text();
-      assert.doesNotMatch(html, /禁止泄露/);
-      return JSON.parse(/id="snapshot">([^<]+)<\/script>/.exec(html)![1]);
+      const response = await fetch(url + "snapshot" + (id ? "?project=" + id : ""));
+      assert.equal(response.status, 200);
+      const data = await response.text();
+      assert.doesNotMatch(data, /禁止泄露/);
+      return JSON.parse(data);
     };
+    const cold = await shell();
     const index = await page();
+    await t.test("首次打开先出框架，重开和切换立即带有上次快照和时间", async () => {
+      assert.match(cold, /正在读取进展/);
+      assert.match(cold, /id="snapshot">null</);
+      assert.ok(index.sampled);
+      for (const id of ["", index.id]) {
+        const html = await shell(id);
+        assert.doesNotMatch(html, /禁止泄露|<script>坏/);
+        assert.deepEqual(JSON.parse(/id="snapshot">([^<]+)</.exec(html)![1]), index);
+      }
+      assert.match(await shell(index.tabs[1].id), /id="snapshot">null</);
+    });
     assert.equal(index.tabs.length, 2);
     assert.ok(index.tabs.every((t: { ask: boolean }) => t.ask));
     const [aid, bid] = ["A", "B"].map(
@@ -302,6 +322,96 @@ test("按请求计算跨仓库状态、会话白名单、记录经过与 GitHub 
     assert.deepEqual(changed.questions, []);
     assert.equal(changed.walk, null);
     assert.equal(changed.trials, 1);
+    const script = await (await fetch(url + "page.js")).text();
+    const render = async (timeline = false) => {
+      const html = await shell(aid);
+      const listeners = new Map<string, (...args: any[]) => Promise<void>>();
+      const app = { innerHTML: "" }, content = { innerHTML: "" };
+      let open = false, requests = 0, y = 80;
+      const drawer = {
+        dataset: {}, scrollTop: 42, innerHTML: "",
+        classList: { add() { open = true; }, remove() { open = false; }, contains: () => open },
+        querySelector: (q: string) => q === "button" ? { focus() {} } : content,
+      };
+      const grid = { scrollWidth: 1000, scrollTop: 0, scrollLeft: 0 };
+      const nodes: Record<string, unknown> = {
+        "#snapshot": { textContent: /id="snapshot">([^<]+)</.exec(html)![1] },
+        "#app": app, "#dr": drawer, "#grid": timeline ? grid : null,
+      };
+      const document = {
+        hidden: true,
+        addEventListener: listeners.set.bind(listeners),
+        querySelector: (q: string) => nodes[q],
+      };
+      runInNewContext(script, {
+        document, location: { search: `?project=${aid}&v=${timeline ? "B" : "C"}&h=24` },
+        URLSearchParams, innerWidth: 900, scrollY: y,
+        scrollTo: (_: number, top: number) => { y = top; },
+        addEventListener() {},
+        setInterval(fn: () => Promise<void>, ms: number) { listeners.set(String(ms), fn); },
+        fetch(path: string) { requests++; return fetch(new URL(path, url)); },
+      });
+      await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: "11" } }) } });
+      return { app, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
+    };
+    await t.test("验收评论显示标题、条目和正文，转义 HTML", async () => {
+      const { drawer } = await render();
+      assert.match(drawer.innerHTML, /<h4>验收：需返工<\/h4><ul><li><strong>提交<\/strong>：<code>abc<\/code>/);
+      assert.match(drawer.innerHTML, /<ol><li>复核<\/li><\/ol><p>正文 &lt;script&gt;/);
+      assert.doesNotMatch(drawer.innerHTML, /##|\*\*|`|<script>/);
+    });
+    await t.test("后台暂停，切回立即更新，保留抽屉、时间范围和滚动位置", async () => {
+      const ui = await render(true);
+      ui.drawer.scrollTop = 42;
+      ui.grid.scrollLeft = 150;
+      ui.grid.scrollTop = 20;
+      await ui.listeners.get("60000")!();
+      assert.equal(ui.state().requests, 0);
+      ui.document.hidden = false;
+      await ui.listeners.get("visibilitychange")!();
+      assert.deepEqual(ui.state(), { open: true, requests: 1, y: 80 });
+      assert.equal(ui.grid.scrollLeft, 150);
+      assert.equal(ui.grid.scrollTop, 20);
+      assert.equal(ui.drawer.scrollTop, 42);
+      assert.match(ui.content.innerHTML, /工单 11/);
+      assert.match(ui.app.innerHTML, /data-h="24" class="on"/);
+      await ui.listeners.get("60000")!();
+      assert.equal(ui.state().requests, 2);
+    });
+    await t.test("派发结束仍在做，续做覆盖中断，关闭优先", async () => {
+      const summary = (name: string, success: boolean, ago: number) =>
+        save(join(dir, name + ".json"), { started: Date.now() - ago, at: Date.now(), success });
+      summary("gh-11", false, 5000);
+      summary("gh-11-2", true, 3000);
+      summary("gh-12", false, 4000);
+      summary("gh-13", false, 4000);
+      const result = await page(aid);
+      assert.equal(result.run.length, 0);
+      assert.equal(result.ev.filter((event: { w: string }) => event.w === "中断，要接着做").length, 1);
+      assert.equal(result.stages[0].items[0].s, "run");
+      assert.equal(result.base[0].s, "run");
+      assert.equal(result.stages[1].items[0].s, "done");
+      const { app } = await render();
+      assert.match(app.innerHTML, /1 张等验收，1 张中断，要接着做/);
+      assert.match(app.innerHTML, /data-tip="工单 11：做完了，等验收"/);
+      assert.match(app.innerHTML, /data-tip="工单 13：中断，要接着做"/);
+    });
+    await t.test("常驻期间页面和采集代码升级，工作区消失后读取主仓安装", async () => {
+      const scriptPath = join(install, "progress/page.js"),
+        model = join(install, "progress/model.ts"),
+        original = readFileSync(model, "utf8");
+      appendFileSync(scriptPath, "\nvoid '新版页面';");
+      save(model, 'export async function dashboard() { return { key: "新版采集器" }; }');
+      assert.match(await (await fetch(url + "page.js")).text(), /新版页面/);
+      assert.equal((await page(aid)).key, "新版采集器");
+      save(model, original);
+      const main = install.replace(".worktrees/7", "");
+      mkdirSync(dirname(main), { recursive: true });
+      renameSync(install, main);
+      appendFileSync(join(main, "progress/page.js"), "\nvoid '主仓页面';");
+      assert.match(await (await fetch(url + "page.js")).text(), /主仓页面/);
+      assert.equal((await page(aid)).total, 3);
+    });
     save(join(roots[0], "fail"), "");
     const stale = await page(aid);
     assert.equal(stale.total, 3);
@@ -310,6 +420,11 @@ test("按请求计算跨仓库状态、会话白名单、记录经过与 GitHub 
     assert.equal((await fetch(url, { method: "POST" })).status, 405);
     save(join(dispatch, "runs.jsonl"), "");
     assert.equal((await page()).key, "empty");
+    const probe = () => fetch(url + "probe", { headers: { "X-Run-Spec": "dispatch" } });
+    assert.equal((await probe()).headers.get("x-run-spec"), "ready");
+    rmSync(join(tmp, "copy"), { recursive: true });
+    assert.match(await shell(), /正在读取进展/);
+    assert.equal((await probe()).headers.get("x-run-spec"), "restart");
   } finally {
     child.kill();
     await exited;

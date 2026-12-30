@@ -1,6 +1,6 @@
 /** 进展页的浏览器入口：按冻结原型呈现服务给出的本次快照，交互只切视图、打开本地详情或跳转，不回写工作流。 */
-const s = JSON.parse(document.querySelector("#snapshot").textContent),
-  $ = (q) => document.querySelector(q),
+let s = JSON.parse(document.querySelector("#snapshot").textContent);
+const $ = (q) => document.querySelector(q),
   app = $("#app"),
   drawer = $("#dr");
 const query = new URLSearchParams(location.search);
@@ -57,8 +57,13 @@ function title() {
   return "正常推进，没有等你的事";
 }
 function doing() {
+  const items = s.stages.flatMap((g) => g.items).concat(s.base),
+    waiting = items.filter((i) => i.pending === "accept").length,
+    interrupted = items.filter((i) => i.pending === "resume").length;
   return [
     s.run.length ? `${s.run.length} 张在做` : "",
+    waiting ? `${waiting} 张等验收` : "",
+    interrupted ? `${interrupted} 张中断，要接着做` : "",
     s.walk?.on ? "正在试跑" : "",
     s.rev ? `${s.rev} 份审查在跑` : "",
     s.ver.length ? `${s.ver.length} 张正在合并` : "",
@@ -99,7 +104,7 @@ function header() {
           v,
         )
       : ""
-  }</header>`;
+  }<span class="m n" id="sampled">${day(s.sampled)} ${hm(s.sampled)} 更新</span></header>`;
 }
 function empty() {
   return `<div class="c" style="max-width:760px"><h1>${title()}</h1><p class="sub">${s.key === "unavailable" || s.missing.length ? "未取到 GitHub 数据；将在下次刷新时重试。" : "新的 spec 拆好工单以后，这里会自己出现。"}</p>${s.past?.length ? `<div style="margin-top:44px"><h2 class="past-title">最近做完的</h2>${s.past.map((p) => `<a class="past" href="${e(project(p.id))}"><span>${e(p.t)}</span><span class="m n">${day(p.x)}，${p.n} 张工单，${p.d} 天</span></a>`).join("")}</div>` : ""}</div>`;
@@ -135,7 +140,8 @@ function cell(i) {
     tip = e(
       i.t +
         "：" +
-        { run: "在做", wait: "没开始", stuck: "卡住", done: "做完" }[cls],
+        { run: "在做", wait: "没开始", stuck: "卡住", done: "做完",
+          accept: "做完了，等验收", resume: "中断，要接着做" }[i.pending || cls],
     );
   return `<button class="tk ${cls}" data-t="${i.n}" data-tip="${tip}" aria-label="${tip}"></button>`;
 }
@@ -263,6 +269,36 @@ function timeline() {
     )
     .join("")}</div></div></div>`;
 }
+function acceptance(text) {
+  const blocks = [];
+  let list = "";
+  const switchList = (tag) => {
+    if (list === tag) return;
+    if (list) blocks.push(`</${list}>`);
+    if (tag) blocks.push(`<${tag}>`);
+    list = tag;
+  };
+  for (const row of text.split(/\r?\n/)) {
+    const line = row.trim();
+    if (!line) continue;
+    const marker = /^(#{1,6}|[-*+]|\d+[.)、])\s+/.exec(line)?.[1] || "",
+      tag = marker.startsWith("#") ? "h4" : marker ? "li" : "p";
+    switchList(tag === "li" ? (/^\d/.test(marker) ? "ol" : "ul") : "");
+    const body = line.slice(marker.length).trim()
+      .replace(/^(?:-\s+)+/, "")
+      .replace(/^([^：]{1,32}：)-\s+/, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+    const inline = e(body).replace(/`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__|\*([^*]+)\*/g,
+      (_, code, bold, strong, italic) => {
+        if (code) return `<code>${code}</code>`;
+        if (italic) return `<em>${italic}</em>`;
+        return `<strong>${bold || strong}</strong>`;
+      });
+    blocks.push(`<${tag}>${inline}</${tag}>`);
+  }
+  switchList("");
+  return blocks.join("");
+}
 function detail(n) {
   const l = s.lanes.find((i) => i.n === n),
     ev = [];
@@ -287,14 +323,21 @@ function detail(n) {
   if (l.x) ev.push([l.x, "已关闭", "merge"]);
   if (quiet(n)) ev.push([s.silent[n], "从这时起没有新动静", "fail"]);
   ev.sort((a, b) => b[0] - a[0]);
-  return `<span class="m n">工单 ${n}</span><h3>${e(l.t)}</h3>${l.block.length ? `<p>等前面的工单：${l.block.map((b) => "#" + Number(b)).join("、")}</p>` : ""}${ev.length ? ev.map((x) => `<div class="log" style="grid-template-columns:96px 16px 1fr"><span class="m n">${dt(x[0]).getDate()} 日 ${hm(x[0])}</span><i class="dot ${x[2]}"></i><span>${e(x[1])}</span></div>`).join("") : '<p class="m">还没开工</p>'}${l.accept ? `<div class="turn">${e(l.accept)}</div>` : ""}`;
+  return `<span class="m n">工单 ${n}</span><h3>${e(l.t)}</h3>${l.block.length ? `<p>等前面的工单：${l.block.map((b) => "#" + Number(b)).join("、")}</p>` : ""}${ev.length ? ev.map((x) => `<div class="log" style="grid-template-columns:96px 16px 1fr"><span class="m n">${dt(x[0]).getDate()} 日 ${hm(x[0])}</span><i class="dot ${x[2]}"></i><span>${e(x[1])}</span></div>`).join("") : '<p class="m">还没开工</p>'}${l.accept ? `<div class="turn">${acceptance(l.accept)}</div>` : ""}`;
 }
-function openDrawer(html) {
-  drawer.innerHTML = '<button class="x" aria-label="关闭">关闭</button>' + html;
+function openDrawer(html, ticket = "") {
+  drawer.dataset.ticket = ticket;
+  drawer.innerHTML = '<button class="x" aria-label="关闭">关闭</button><div class="content">' + html + '</div>';
   drawer.classList.add("on");
   drawer.querySelector("button").focus();
+  drawer.scrollTop = 0;
 }
-function draw() {
+function draw(preserve = false) {
+  if (!s) return;
+  const previous = preserve && $("#grid"),
+    left = previous && previous.scrollLeft,
+    top = previous && previous.scrollTop,
+    y = scrollY;
   app.innerHTML =
     header() +
     (s.key === "spec" ? (v === "C" ? route() : timeline()) : empty()) +
@@ -303,7 +346,19 @@ function draw() {
       : "");
   document.title = title() + (s.proj ? " · " + s.proj[0] : "");
   const grid = $("#grid");
-  if (grid) grid.scrollLeft = grid.scrollWidth;
+  if (grid) {
+    grid.scrollLeft = previous ? left : grid.scrollWidth;
+    if (previous) grid.scrollTop = top;
+  }
+  if (preserve) {
+    scrollTo(0, y);
+    const n = Number(drawer.dataset.ticket);
+    if (drawer.classList.contains("on") && s.lanes?.some((l) => l.n === n)) {
+      const offset = drawer.scrollTop, content = drawer.querySelector(".content"), html = detail(n);
+      if (content.innerHTML !== html) content.innerHTML = html;
+      drawer.scrollTop = offset;
+    }
+  }
 }
 document.addEventListener("click", (ev) => {
   const b = ev.target.closest("button");
@@ -311,7 +366,7 @@ document.addEventListener("click", (ev) => {
     if (!ev.target.closest(".drawer")) drawer.classList.remove("on");
     return;
   }
-  if (b.dataset.t) openDrawer(detail(+b.dataset.t));
+  if (b.dataset.t) openDrawer(detail(+b.dataset.t), b.dataset.t);
   else if (b.hasAttribute("data-ask")) openDrawer(asks());
   else if (b.hasAttribute("data-left"))
     openDrawer(
@@ -347,6 +402,28 @@ document.addEventListener("mousemove", (ev) => {
       ? ev.clientY - p.offsetHeight - 12
       : ev.clientY + 18) + "px";
 });
-addEventListener("resize", () => v === "B" && draw());
+addEventListener("resize", () => v === "B" && draw(true));
+let reading = false;
+async function refresh() {
+  if (document.hidden || reading) return;
+  reading = true;
+  try {
+    const res = await fetch("/snapshot" + location.search);
+    if (!res.ok) throw new Error();
+    const page = await res.json();
+    if (!document.hidden) {
+      if (s && s.id !== page.id) drawer.classList.remove("on");
+      s = page;
+      draw(true);
+    }
+  } catch {
+    const note = $("#sampled") || $("h1");
+    note.textContent = s ? `${day(s.sampled)} ${hm(s.sampled)} 更新，暂未取到新进展` : "进展数据暂不可用，稍后重试。";
+  } finally {
+    reading = false;
+  }
+}
 draw();
-setTimeout(() => location.reload(), 60000);
+refresh();
+setInterval(refresh, 60000);
+document.addEventListener("visibilitychange", refresh);
