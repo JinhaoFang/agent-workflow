@@ -11,7 +11,7 @@
 在目标仓库的根目录运行：
 
 ```bash
-npx skills add JinhaoFang/agent-workflow#workflow-v7 --skill run-spec --skill setup-run-spec -a claude-code -a codex -y
+npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill setup-run-spec -a claude-code -a codex -y
 ```
 
 然后由用户输入 `/setup-run-spec`，按它的步骤接入。
@@ -33,8 +33,18 @@ npx skills add JinhaoFang/agent-workflow#workflow-v7 --skill run-spec --skill se
 | `workflow-v5` | 按全流程核查修正授权边界和规则漂移；独立审查由用户选择；嵌套验证按实际执行统计，辅助派发显式关联，审查索引按需读取，派发明细可视化。角色与工具解绑：按席位和工作类型配置框架与模型，自带派发层支持 Codex、Claude Code、pi。汇报检查做成 `report-check` 命令；新增可选的 `verification` 技能 | `docs/reports/spec-16-workflow-v5.html`、`docs/reports/spec-22-agent-seats.html`、`docs/reports/spec-23-verification.html` |
 | `workflow-v6` | 派发层支持第四个框架 agy：席位可以配 agy，`doctor` 核对 agy 的模型名，评分表读 agy 的会话；只给读文件工具或不给工具的两个席位误配时 `doctor` 当场报错。评分表修正跨天、半途中断、纯主会话几种情况的统计。汇报改为可收起的目录加页签，用图比较时间和用量，`report-check` 逐个切换页签检查 | `docs/reports/spec-50-agy-integration.html`、`docs/reports/spec-51-report-v6.html` |
 | `workflow-v7` | 只删不加：删掉 `watch` 和巡检席位、评分表的子代理用量和批量折叠、字符串 spec 号、`review --session`；修 `run` 不认绝对路径和 `report-check` 在 GitHub Actions 上收尾不稳 | 观察记录第 144—148 条，spec #74 |
+| `workflow-v8` | 按 PathJX、clinmesh 十二月的真实使用改：每批工单合并后先用真实数据试跑，再审查；审查的问题要跑出来才算数，返工只复核自己的差异，有明确的停止条件；`land` 可以一次收几张工单、只验证一次；挂住的派发自己结束，派出去的 agent 不和验证抢 CPU；`run --ref` 在临时工作区里跑审查和试跑；agy 的成败判断、很长的评分表修好 | 观察记录第 162—176 条，spec #85 |
 
 v3.1 及以前的版本发布在 `JinhaoFang/video-studio`，同名 tag 两边都有，内容相同；已经从 video-studio 安装的仓库照常可用，换到本仓库只需要把命令里的仓库名改掉。
+
+## 从 v7 升级到 v8
+
+1. **重装**：在目标仓库根目录运行上面的安装命令，跑 `doctor`，全部通过后提交 `skills-lock.json` 里变了的两项。在 worktree 里装的，合并后在跑执行会话的主工作区也装一次。
+2. **登记「试跑」**：`docs/agents/run-spec.json` 的 `workTypes` 加一项 `"试跑": "以使用者的身份从真实入口走目标场景"`。不加时，第 6 步的试跑命令会以"词表里没有"退出 2，其余照常。
+3. **选试跑用的框架和模型**：个人 `~/.config/agent-workflow/seats.json` 的 `seats.research` 加一档 `"试跑"`，写法见 `setup-run-spec` 的 `seats.md`，权限要能运行程序（`full`）。不加时用调研席位的默认档；默认档是只读的话，试跑跑不起来。这份文件几个仓库共用，还在 v7 的仓库不受影响。
+4. **审查席位要能运行代码**：第 6 步的命令带 `--permission full`，不用改个人配置。临时工作区每次都会跑一遍 `installCommand`，安装要下载大文件的仓库先确认本机有缓存。
+5. **中断的行为变了**：派发进程收到中断信号时，agent 会一起结束；以前会留在后台继续跑。续做照旧用 `dispatch <T> --resume`。
+6. **不用改的**：单张 `land`、派发排队、验证锁、评分表的统计口径、旧汇报和旧评分表。
 
 ## 从 v6 升级到 v7
 

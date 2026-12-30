@@ -17,7 +17,7 @@ spec 正文是当前决定的唯一来源，派发时执行者只读父 spec 的
 
 两套标签并存：`ready-for-agent` 等分诊标签表示 issue 处在哪个状态，由 Matt 的技能维护；`role:*` 决定谁来执行。
 
-建立 sub-issue 和阻塞关系用 `node .claude/skills/run-spec/scripts/tickets.ts link <父> <子> [--blocked-by <号>…]`：它把 issue 号换算成 database id，已存在的关系会跳过。下文 Conventions 里的 `gh api` 写法是它的底层。
+建立 sub-issue 和阻塞关系用 `node .claude/skills/run-spec/scripts/tickets.ts link <父> <子> [--blocked-by <号>…]`，已存在的关系会跳过。
 
 每个 spec 对应一个集成分支 `spec/<spec 号>-<英文短名>`。工单的提交都落在这个分支上，提交信息带尾注 `Refs: #<工单号>`（格式见 `AGENTS.md`）。设计负责人验收后在工单下评论验收结论，然后关闭；spec 由合并 PR 时的 `Closes #<spec 号>` 关闭。
 

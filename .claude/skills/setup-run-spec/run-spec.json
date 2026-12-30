@@ -3,5 +3,6 @@
   "installCommand": ["pnpm", "install", "--frozen-lockfile"],
   "symlinkDirectories": ["references", ".agents"],
   "acceptanceRoot": "out/qa",
-  "codexSandbox": "danger-full-access"
+  "codexSandbox": "danger-full-access",
+  "workTypes": { "试跑": "以使用者的身份从真实入口走目标场景" }
 }
