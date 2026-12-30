@@ -1,13 +1,15 @@
 /** 进展页只读来源：由全局登记发现仓库与 spec，合并同仓库的 GitHub 查询，子工单翻页。
  * 缓存只在用户打开页面时更新，保存在个人缓存目录；失败时保留最后一次成功的时间。
  */
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  readlinkSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -69,10 +71,36 @@ export const section = (body: string, name: string) => {
     .map((l) => l.trim().replace(/^(?:[-*]|\d+[.)、])\s*/, ""))
     .filter(Boolean);
 };
+function holdsLog(pid: number, path: string) {
+  if (!alive(pid)) return false;
+  if (process.platform !== "linux") {
+    const result = spawnSync("lsof", ["-nP", "-a", "-p", String(pid), "--", path], { timeout: 1000 });
+    return result.status === 0;
+  }
+  const dir = `/proc/${pid}/fd`;
+  return list(dir).some((fd) => {
+    try {
+      return readlinkSync(join(dir, fd)) === path;
+    } catch {
+      return false;
+    }
+  });
+}
 export function verificationRunning(root: string) {
-  return list(join(root, ".git/run-spec-verification.lock")).some((file) => {
+  const locked = list(join(root, ".git/run-spec-verification.lock")).some((file) => {
     const owner = /^([1-9]\d*)-[^.]+\.[\w-]+$/.exec(file);
     return owner && alive(Number(owner[1]));
+  });
+  if (locked) return true;
+  let path: string;
+  try {
+    path = realpathSync(join(root, ".codex-runs"));
+  } catch {
+    return false;
+  }
+  return list(path).some((file) => {
+    const log = /^(?:verify|land|pr-check)-(?:main|batch|\d+)-\d+-([1-9]\d*)\.log$/.exec(file);
+    return log && holdsLog(Number(log[1]), join(path, file));
   });
 }
 export function registry() {
@@ -159,6 +187,11 @@ const graph = async (
   ).data.repository;
 const key = (v: string) =>
   createHash("sha256").update(v).digest("hex").slice(0, 24);
+const projectId = (root: string, number: number) => `${key(root)}-${number}`;
+export const projectRoot = (id: string) => {
+  const number = Number(id.split("-")[1]);
+  return registry().find((r) => projectId(r.root, number) === id)?.root as string | undefined;
+};
 const cacheDir = () =>
   join(
     process.env.XDG_CACHE_HOME || join(homedir(), ".cache"),
@@ -259,7 +292,7 @@ export async function catalog(records: Row[]) {
           .filter((r) => r && Number.isSafeInteger(r.number))
           .map(
             (r): Project => ({
-              id: `${key(root)}-${r.number}`,
+              id: projectId(root, r.number),
               root,
               number: r.number,
               title: r.title,

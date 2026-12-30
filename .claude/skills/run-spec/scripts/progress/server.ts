@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 import { join } from "node:path";
 import { entry, usageError, type Command } from "../shared.ts";
 import { defaultPort } from "./start.ts";
+import { projectRoot, verificationRunning } from "./sources.ts";
 import type { dashboard } from "./model.ts";
 
 type Model = Awaited<ReturnType<typeof dashboard>>;
@@ -31,7 +32,7 @@ function collect(id: string | null, fallback: typeof dashboard): Promise<Model> 
 export const progressCommand: Command = {
   positionals: 0,
   options: { port: { type: "string" } },
-  help: `${entry} progress [--port <端口>]\n在前台启动本机进展页：http://127.0.0.1:${defaultPort}/，Ctrl+C 停止。先显示上次结果和时间，打开后现算；前台每分钟刷新，切回时立即刷新。\n首次 dispatch 静默启动；CI、node:test 和预览不自动启动。RUN_SPEC_PROGRESS_PORT 可隔离本机实例（设 0 关闭自动启动）；手动 --port 0 自动分配临时端口。\n工单正文单独一行「路线：<段名>」；spec 正文「路线」一节按顺序每行一个段名。未归类的工单放公共部分，无路线一节时合为「全部工单」。\n试跑报告单独一行「走到：<段名>」，填真实数据已经走通的最后一段（含本段）。没有这行或名称对不上不算走通。\nGitHub 不可用时标明缓存时间；个人缓存不写进项目。只显示主会话提问工具的问题和选项，不显示普通回复正文，不提供原记录下载。`,
+  help: `${entry} progress [--port <端口>]\n在前台启动本机进展页：http://127.0.0.1:${defaultPort}/，Ctrl+C 停止。先显示上次结果和时间，打开后现算；前台每分钟刷新，切回时立即刷新，每 3 秒在本机检查验证状态。\n首次 dispatch 静默启动；CI、node:test 和预览不自动启动。RUN_SPEC_PROGRESS_PORT 可隔离本机实例（设 0 关闭自动启动）；手动 --port 0 自动分配临时端口。\n工单正文单独一行「路线：<段名>」；spec 正文「路线」一节按顺序每行一个段名。未归类的工单放公共部分，无路线一节时合为「全部工单」。\n试跑报告单独一行「走到：<段名>」，填真实数据已经走通的最后一段（含本段）。没有这行或名称对不上不算走通。\nGitHub 不可用时标明缓存时间；个人缓存不写进项目。只显示主会话提问工具的问题和选项，不显示普通回复正文，不提供原记录下载。`,
   execute: async (values) => {
     const raw = String(
       values.port ?? process.env.RUN_SPEC_PROGRESS_PORT ?? defaultPort,
@@ -54,6 +55,7 @@ export const progressCommand: Command = {
       return dir ? readFileSync(join(dir, name), "utf8") : assets.get(name)!;
     };
     const reports = new Map<string, string>(),
+      roots = new Map<string, string>(),
       snapshots = new Map<string | null, Omit<Model, "reportPath"> & { sampled: number }>(),
       inflight = new Map<string | null, Promise<Model>>();
     const server = createServer(async (req, res) => {
@@ -103,6 +105,17 @@ export const progressCommand: Command = {
                 "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
             })
             .end(html);
+          return;
+        }
+        if (u.pathname === "/verifying") {
+          const id = u.searchParams.get("project");
+          const root = id && snapshots.has(id) && (roots.get(id) ?? projectRoot(id));
+          if (!root) {
+            res.writeHead(404).end();
+            return;
+          }
+          roots.set(id, root);
+          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(verificationRunning(root)));
           return;
         }
         if (u.pathname !== "/" && u.pathname !== "/snapshot") {

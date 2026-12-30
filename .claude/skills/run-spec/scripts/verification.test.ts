@@ -560,6 +560,44 @@ test("真实 node:test 的 spec 和 TAP 报告只提取 login；单独的应用�
   } finally { f.cleanup(); }
 });
 
+test("pytest 摘要跨过 PathJX 的三行跳过、并行输出和其他报告，到自己的结束行截止", () => {
+  const f = fixture();
+  try {
+    const report = [
+      "FAILED x.py::SYNTH",
+      "=========================== short test summary info ============================",
+      "SKIPPED [10] test_assets.py:19: 设置测试工具路径以执行本地闭环",
+      "SKIPPED [1] test_assets.py:666: 需要真实工具",
+      "SKIPPED [3] test_assets.py:712: 需要真实工具",
+      "FAILED test_contract.py::test_named_fixture_consumers_keep_their_scenarios_after_a_preceding_sample",
+      "====== 1 failed, 1943 passed, 14 skipped, 5 warnings in 262.24s (0:04:22) ======",
+      "FAILED x.py::SYNTH",
+      "=========================== short test summary info ============================",
+      "  ✓    2 export.spec.ts:120:1 › downloads JSON (12ms)",
+      "=== parallel suite ===",
+      "  1 failed",
+      "FAILED test_login.py::test_login - assert False",
+      "    export.spec.ts:1:2 › export",
+      "ERROR test_login.py::test_logout - setup error",
+      "1 failed, 1 error in 0.02s",
+      "FAILED x.py::SYNTH",
+      "TAP version 13",
+      "# Subtest: account",
+      "  ✘    3 export.spec.ts:124:1 › retries (10ms)",
+      "not ok 1 - account",
+      "1..1",
+    ];
+    f.configure({ verificationCommand: [process.execPath, "-e", `console.log(${JSON.stringify(report.join("\n"))}); process.exitCode = 1;`] });
+    const result = f.run("verify", ["--full"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(ledger(f.root)[0].verification!.failedTests, [
+      "test_contract.py::test_named_fixture_consumers_keep_their_scenarios_after_a_preceding_sample",
+      "test_login.py::test_login", "export.spec.ts › export", "test_login.py::test_logout", "account",
+    ]);
+    assert.doesNotMatch(result.stdout + result.stderr, /失败用例：.*SYNTH/);
+  } finally { rmSync(f.temporary, { recursive: true, force: true }); }
+});
+
 test("三入口在完整验证失败时保留完整日志，只在一次实际执行中提取并提示失败用例", () => {
   const f = fixture();
   try {

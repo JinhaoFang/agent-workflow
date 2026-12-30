@@ -4,6 +4,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import {
   cpSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -50,9 +51,16 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
   const prs=JSON.parse(fs.readFileSync('github.json')).prs||[];
   console.log(JSON.stringify(prs.filter(p=>args[args.indexOf('--state')+1]==='all'||p.state==='OPEN')));process.exit(0);
 }
+if(args[0]==='repo'){console.log(JSON.stringify({nameWithOwner:'sample/example'}));process.exit(0)}
+if(args.at(-1)?.endsWith('/parent')){console.log(JSON.stringify({number:7}));process.exit(0)}
 if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const data=JSON.parse(fs.readFileSync('github.json'));console.log(JSON.stringify({data:{repository:q.includes('blockedBy')?{issue:{body:data.body,subIssues:{nodes:args.includes('after=second')?data.children.slice(1):data.children.slice(0,1),pageInfo:args.includes('after=second')?{}:{hasNextPage:true,endCursor:'second'}}}}:{s7:data.spec}}}));`,
   );
   execFileSync("chmod", ["+x", gh]);
+  if (process.platform === "linux") {
+    const missing = join(tmp, "bin/lsof");
+    save(missing, "#!/bin/sh\nexit 127\n");
+    execFileSync("chmod", ["+x", missing]);
+  }
   const a = issue(11, "路线：领用"),
     b = issue(12, "路线：退还", true),
     c = issue(13);
@@ -526,7 +534,7 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
       const lock = join(root, ".git/run-spec-verification.lock", `${process.pid}-fixture.identity`);
       save(lock, "{}");
       assert.match(await view(), /<h1>正在验证<\/h1>/);
-      rmSync(lock);
+      rmSync(dirname(lock), { recursive: true });
       assert.match(await view(), /可能在等你/);
       appendFileSync(pi, line({ type: "message", timestamp: iso(1), message: { role: "user", content: "禁止泄露" } }));
       assert.doesNotMatch(await view(), /可能在等你/);
@@ -582,6 +590,76 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
       assert.equal(ui.state().open, false);
       assert.doesNotMatch(ui.content.innerHTML + ui.app.innerHTML, /是否继续|已结束。/);
       assert.equal(ui.grid.scrollLeft, 120);
+    });
+    await t.test("验证进程必须仍持有该仓库日志，结束后前台下次本机轮询就更新", async (t) => {
+      activity("codex", false);
+      const ready = join(tmp, "ready"), release = join(tmp, "release");
+      const command = [process.execPath, "-e", `
+        const fs = require('node:fs');
+        fs.writeFileSync(${JSON.stringify(ready)}, '');
+        setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(7); }, 20);
+        setTimeout(() => process.exit(91), 15000);`];
+      const config = join(root, "docs/agents/run-spec.json");
+      const original = readFileSync(config, "utf8");
+      save(join(root, `.codex-runs/verify-main-${Date.now()}-${process.pid}.log`), "");
+      assert.match(await view(), /可能在等你/);
+      for (const [args, exclusiveVerification] of [
+        [["verify", "--full"], true], [["verify", "--full"], false],
+        [["pr-check", "9"], false], [["land", "11", "12"], false],
+      ] as const) await t.test(`${args.join(" ")} 排队=${exclusiveVerification}`, async () => {
+        save(config, { verificationCommand: command, prCheckCommand: command, exclusiveVerification,
+          installCommand: ["true"], symlinkDirectories: [], acceptanceRoot: "out/qa",
+          codexSandbox: "danger-full-access", dispatchScript: "unused.mjs" });
+        if (args[0] === "land") {
+          const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd });
+          git(root, "switch", "-q", "spec/7-example");
+          git(root, "config", "user.name", "Fixture");
+          git(root, "config", "user.email", "test@example.org");
+          save(join(root, ".gitignore"), ".codex-runs\ngithub.json\n");
+          git(root, "add", ".gitignore", "docs/agents/run-spec.json");
+          git(root, "commit", "-qm", "fixture");
+          for (const n of [11, 12]) {
+            const tree = `${root}.worktrees/${n}`;
+            git(root, "worktree", "add", "-q", "-b", `ticket/${n}`, tree);
+            save(join(tree, `${n}.txt`), "ticket");
+            git(tree, "add", `${n}.txt`);
+            git(tree, "commit", "-qm", `ticket ${n}`);
+          }
+        }
+        for (const file of [ready, release]) rmSync(file, { force: true });
+        const ui = await render(false, bid, "");
+        assert.match(ui.app.innerHTML, /可能在等你/);
+        const job = spawn(process.execPath, [cli, ...args], { cwd: root, env: {
+          ...process.env, HOME: home, XDG_CONFIG_HOME: join(tmp, "config"), PATH: dirname(gh) + delimiter + process.env.PATH,
+        } });
+        let output = "";
+        for (const stream of [job.stdout, job.stderr]) stream.on("data", data => output += data);
+        const done = once(job, "close");
+        try {
+          const deadline = Date.now() + 10000;
+          while (!existsSync(ready) && job.exitCode === null && Date.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve, 20));
+          assert.ok(existsSync(ready), output);
+          const snapshot = await page(bid);
+          assert.equal(snapshot.verifying, true);
+          assert.equal(snapshot.stopped, false);
+          assert.ok(!JSON.stringify(snapshot).includes(root));
+          await ui.listeners.get("3000")!();
+          assert.equal(ui.state().requests, 0);
+          ui.document.hidden = false;
+          await ui.listeners.get("3000")!();
+          assert.equal(ui.state().requests, 1);
+          assert.match(ui.app.innerHTML, /<h1>正在验证<\/h1>/);
+          assert.doesNotMatch(ui.app.innerHTML, /等你/);
+        } finally {
+          save(release, "");
+          await done;
+        }
+        assert.equal(job.exitCode, args[0] === "land" ? 1 : 7, output);
+        await ui.listeners.get("3000")!();
+        assert.match(ui.app.innerHTML, /可能在等你/);
+      });
+      save(config, original);
     });
     await t.test("常驻期间页面和采集代码升级，工作区消失后读取主仓安装", async () => {
       const scriptPath = join(install, "progress/page.js"),
