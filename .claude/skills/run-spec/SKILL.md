@@ -114,7 +114,7 @@ node .claude/skills/run-spec/scripts/tickets.ts run "用 code-review 技能审�
 1. **目标核对**（思路 1）：把 spec 问题陈述里的现状按同一口径重测，量大就用 `run --seat research` 只读去做。没达到的开返工工单，或者写进 PR 正文和汇报；问题陈述没有可度量现状的，写明用什么判断目标达成。
 2. 按第 6 步以 `main` 为固定点审一次整个分支。返工按同一套规则审和停，做完后重新试跑一次。
 3. `gh pr create --base main` 开 PR，正文按 `pr` 技能的格式写，包含 `Closes #S` 和遗留清单。用 `tickets.ts pr-check <PR号>` 等检查跑完：这是 spec 收尾的那次全套验证（思路 5）。失败就查原因，本 spec 引入的按返工处理，既有的写进 PR 正文和汇报。
-4. 运行 `tickets.ts scorecard <S> --session <会话记录>… --post --out <文件>`，评论超长时发精简版，文件保留完整数据。`--session` 传本 spec 的全部主会话（含写 spec）；`run --spec` 自动计入，其余辅助派发加 `--record <记录名>`。
+4. 运行 `tickets.ts scorecard <S> --session <会话记录>… --post --out <文件>`，文件里 `failureCases.unchanged` 列的是疑似误报的用例，反复出现的开工单修。`--session` 传本 spec 的全部主会话（含写 spec）；`run --spec` 自动计入，其余辅助派发加 `--record <记录名>`。
 5. 按 [report.md](report.md) 写 HTML 汇报（思路 4），过程数据只用评分表，存进配置说明里写的汇报目录。仓库有路线图这类新会话入口时，按思路 3 只更新它的「已定」和「待定」，和汇报同一个提交。推送到同一分支，把文件路径告诉用户。
 6. 运行 `tickets.ts cleanup <S>`。清单按类别汇总再给用户看（思路 4）；保留目录里还要用的先拷回；被跳过的不干净 worktree 看过改动再处理，然后重跑。
 
