@@ -25,22 +25,19 @@
  * Resolve workTypes/seats/agents before writes; pass effective settings and sources
  * to the built-in entry so old worktree configuration cannot override this plan.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   rmSync,
-  statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { connectLinks, installWorktree, planLinks } from "./worktree-preparation.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   assertIdle,
@@ -156,39 +153,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
     : "";
   const needsPreparation = !existing || existsSync(preparationFile);
   const script = join(import.meta.dirname, "dispatch-task.ts");
-  const links = config.symlinkDirectories.map((directory) => {
-    const source = join(root, directory);
-    const target = join(worktree, directory);
-    if (!existsSync(source) || !statSync(source).isDirectory())
-      throw new Error(`软链接来源目录不存在：${source}`);
-    if (existing) {
-      let entry;
-      try {
-        entry = lstatSync(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      if (
-        entry &&
-        (!entry.isSymbolicLink() ||
-          realpathSync(target) !== realpathSync(source))
-      )
-        throw new CheckFailure(`目标软链接不匹配：${target}`);
-      return { source, target, create: !entry };
-    }
-    if (
-      git(checkout, [
-        "ls-tree",
-        "-r",
-        "--name-only",
-        integration,
-        "--",
-        directory,
-      ])
-    )
-      throw new Error(`软链接目标在集成分支中已有文件：${directory}`);
-    return { source, target, create: true };
-  });
+  const links = planLinks(root, worktree, config.symlinkDirectories, integration, Boolean(existing));
   const artifacts = resolve(
     worktree,
     config.acceptanceRoot,
@@ -299,33 +264,14 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
       writeFileSync(preparationFile, "pending\n");
       console.log(`已新建 worktree：${worktree}（${branch}）`);
     } else console.log(`已复用 worktree：${worktree}（${branch}）`);
-    for (const link of links) {
-      if (link.create) {
-        mkdirSync(resolve(link.target, ".."), { recursive: true });
-        symlinkSync(link.source, link.target, "dir");
-      }
-      console.log(`已接好只读软链接：${relative(worktree, link.target)}`);
-    }
+    connectLinks(worktree, links);
     if (needsPreparation) {
       const saveSnapshot = prepareInstallationSnapshot(
         worktree,
         config.symlinkDirectories,
         true,
       );
-      const [program, ...installArgs] = config.installCommand;
-      const result = spawnSync(program, installArgs, {
-        cwd: worktree,
-        env,
-        stdio: ["inherit", "pipe", "pipe"],
-        encoding: "utf8",
-        maxBuffer: Infinity,
-      });
-      saveSnapshot();
-      if (result.error || result.status !== 0) {
-        if (result.stdout) process.stdout.write(result.stdout);
-        if (result.stderr) process.stderr.write(result.stderr);
-        throw new Error("安装命令失败；worktree 已保留，请处理后重试");
-      }
+      installWorktree(worktree, config.installCommand, env, "安装命令失败；worktree 已保留，请处理后重试", saveSnapshot);
       rmSync(preparationFile);
       console.log("安装命令已完成");
     }
