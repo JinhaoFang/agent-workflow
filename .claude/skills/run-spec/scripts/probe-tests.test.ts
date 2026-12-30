@@ -66,6 +66,19 @@ console.log('ok 2 - 通过'.repeat(1000)); console.log('末尾诊断'); process.
   assert.doesNotMatch(result.stderr, /TAP version/);
 });
 
+test("测试留下的后台进程随这一次运行结束，不接着写已删除的日志", { skip: process.platform === "win32" }, t => {
+  const f = fixture(t);
+  f.write("test.cjs", `const fs = require('fs');
+const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => console.log(1), 5)'], { stdio: 'inherit' });
+fs.appendFileSync(${JSON.stringify(f.seen)}, child.pid + '\\n'); child.unref(); process.exit();`);
+  const result = f.run("rules.py", ...f.command);
+  assert.equal(result.status, 0, result.stderr);
+  const pids = readFileSync(f.seen, "utf8").trim().split("\n").map(Number);
+  assert.equal(pids.length, 2);
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  f.clean();
+});
+
 test("副本缺少忽略文件时提示对照和处理方法，基线只跑一次；参数错误不启动", t => {
   const f = fixture(t);
   const help = f.run("--help");

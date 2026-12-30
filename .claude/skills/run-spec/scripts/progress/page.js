@@ -449,6 +449,7 @@ async function refresh() {
 draw();
 refresh();
 setInterval(refresh, 60000);
+let seen;
 setInterval(async () => {
   if (document.hidden || reading || s?.key !== "spec" || s.ver.length) return;
   const page = s;
@@ -456,10 +457,9 @@ setInterval(async () => {
     const result = await fetch("/verifying?project=" + encodeURIComponent(page.id));
     if (!result.ok) return;
     const verifying = await result.json();
-    if (document.hidden || s !== page || s.verifying === verifying) return;
-    if (!verifying) return await refresh();
-    s = { ...page, verifying, stopped: false };
-    draw(true);
+    if (document.hidden || s !== page || (seen ?? s.verifying) === verifying) return;
+    seen = verifying;
+    await refresh();
   } catch {}
 }, 3000);
 document.addEventListener("visibilitychange", refresh);

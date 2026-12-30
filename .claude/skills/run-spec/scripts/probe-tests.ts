@@ -52,6 +52,7 @@ async function probe({ cwd, selected, command, count, seed, automatic, started }
         child.once("error", reject);
         child.once("exit", resolve);
       });
+      kill();
       if (interrupted) throw new CheckFailure("收到中断信号，停止抽样");
       if (log && status !== 0) {
         let tail = "";

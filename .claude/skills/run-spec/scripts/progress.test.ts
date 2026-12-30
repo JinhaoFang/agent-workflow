@@ -341,7 +341,7 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
     const render = async (timeline = false, id = aid, ticket = "11") => {
       const html = await shell(id);
       const listeners = new Map<string, (...args: any[]) => Promise<void>>();
-      const pendingSnapshots: string[] = [];
+      const pendingSnapshots: string[] = [], net = { down: false };
       const app = { innerHTML: "" }, content = { innerHTML: "" };
       let open = false, requests = 0, y = 80;
       const drawer = {
@@ -367,12 +367,15 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
         setInterval(fn: () => Promise<void>, ms: number) { listeners.set(String(ms), fn); },
         fetch(path: string) {
           requests++;
-          if (path.startsWith("/snapshot")) pendingSnapshots.push(app.innerHTML);
+          if (path.startsWith("/snapshot")) {
+            pendingSnapshots.push(app.innerHTML);
+            if (net.down) return Promise.resolve({ ok: false });
+          }
           return fetch(new URL(path, url));
         },
       });
       if (ticket) await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: ticket } }) } });
-      return { app, pendingSnapshots, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
+      return { app, net, pendingSnapshots, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
     };
     await t.test("验收评论显示标题、条目和正文，转义 HTML", async () => {
       const { drawer } = await render();
@@ -660,7 +663,7 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
           assert.equal(ui.state().requests, 0);
           ui.document.hidden = false;
           await ui.listeners.get("3000")!();
-          assert.equal(ui.state().requests, 1);
+          assert.equal(ui.state().requests, 2);
           assert.match(ui.app.innerHTML, /<h1>正在验证<\/h1>/);
           assert.doesNotMatch(ui.app.innerHTML, /等你/);
         } finally {
@@ -668,7 +671,13 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
           await done;
         }
         assert.equal(job.exitCode, args[0] === "land" ? 1 : 7, output);
-        await ui.listeners.get("3000")!();
+        const before = ui.pendingSnapshots.length;
+        ui.net.down = true;
+        for (let i = 0; i < 3; i++) await ui.listeners.get("3000")!();
+        assert.equal(ui.pendingSnapshots.length, before + 1);
+        assert.match(ui.app.innerHTML, /<h1>正在验证<\/h1>/);
+        ui.net.down = false;
+        await ui.listeners.get("60000")!();
         assert.match(ui.pendingSnapshots.at(-1)!, /<h1>正在验证<\/h1>/);
         assert.match(ui.app.innerHTML, /可能在等你/);
       });
