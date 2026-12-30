@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>退潮去｜把月亮放下来</title>
+<style>
+@font(zq, zhuque/ZhuqueFangsong-Regular.ttf, , 海退到很远月亮留在沙里你走过就会亮)
+:root{--moon:#f4ead2;--ink:#1c2233;--show:zq,"FangSong","STFangsong",serif;--pad:clamp(20px,4.6vw,76px)}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:linear-gradient(#0a1022,#1d3850 40%,#0b1a28 41%,#111a26);color:var(--moon);font:18px/1.85 var(--show);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;overflow:hidden}h1,h2,p{margin:0;font-weight:400}button,input{font:inherit;color:inherit}a{color:inherit}
+:focus-visible{outline:2px solid #ffb86a;outline-offset:6px;border-radius:6px}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:default}canvas.sky{cursor:grab}canvas.hold{cursor:grabbing}
+header{position:fixed;z-index:3;inset:0 0 auto;display:flex;justify-content:space-between;align-items:baseline;padding:22px var(--pad);pointer-events:none;transition:color 1.6s}header>*{pointer-events:auto}header b{font-size:26px;font-weight:400;letter-spacing:.08em}button.bare{border:0;background:none;padding:8px 0;cursor:pointer;font-size:19px;border-bottom:1px solid currentColor;line-height:1.3}button.bare:hover{color:#ffcf8f}
+.say{position:fixed;z-index:2;left:var(--pad);top:clamp(78px,10.4vh,124px);pointer-events:none;transition:opacity .7s,filter .7s,transform .7s}.say.out{opacity:0;filter:blur(7px);transform:translateY(8px)}.say h1{font-size:clamp(42px,6vw,104px);line-height:1.2;letter-spacing:.02em}.say p{margin-top:14px;font-size:clamp(18px,1.5vw,23px);max-width:19em;color:#cfd8dc}
+.foot{position:fixed;z-index:2;left:var(--pad);right:var(--pad);bottom:clamp(14px,3vh,30px);display:flex;justify-content:space-between;align-items:baseline;pointer-events:none;transition:opacity .8s;text-shadow:0 0 14px #07101d}.foot>*{pointer-events:auto}.foot .bare{font-size:18px}
+#moon{position:fixed;z-index:2;width:120px;height:120px;margin:-60px 0 0 -60px;opacity:0;pointer-events:none}#moon:focus-visible{opacity:1;appearance:none;background:none;outline:2px solid #ffb86a;border-radius:50%}
+#go{position:fixed;z-index:3;transform:translate(-50%,0);border:0;background:none;color:#ffd9a6;font-size:clamp(20px,1.7vw,26px);padding:14px 20px;cursor:pointer;opacity:0;visibility:hidden;transition:opacity 1.2s,visibility 1.2s;text-shadow:0 0 16px #2a1206}#go span{border-bottom:1px solid #ffb86a;padding-bottom:4px}#go.on{opacity:1;visibility:visible}#go:hover{color:#fff}
+#day{position:fixed;inset:76px 0 0;z-index:4;overflow:auto;color:var(--ink);visibility:hidden;opacity:0;transition:opacity 1.4s,visibility 1.4s;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(30px,6vw,110px);padding:clamp(16px,5vh,60px) var(--pad) 40px;align-content:start}#day.on{opacity:1;visibility:visible}#day h2{font-size:clamp(56px,9vw,150px);line-height:1.08}#day .who{margin-top:22px;max-width:21em;font-size:clamp(18px,1.45vw,22px)}
+#days{display:flex;flex-direction:column}#days button{display:grid;grid-template-columns:7.4em 1fr auto;align-items:baseline;gap:14px;text-align:left;border:0;border-bottom:1px solid #1c223355;background:none;padding:9px 4px;cursor:pointer;font-size:20px}#days b{font-size:27px;font-weight:400;line-height:1.3}#days button:not(:disabled):hover{background:#fff3}#days button:disabled{cursor:default;color:#1c2233a6}#days button[aria-pressed=true]{background:var(--ink);color:#ffe3bd;padding-inline:14px}
+form{margin-top:26px;font-size:22px;line-height:2.1}form input{width:7em;border:0;border-bottom:1.5px solid var(--ink);background:none;padding:0 4px;border-radius:0;line-height:1.5}form input::placeholder{color:#1c223399}form input:focus{outline:0;border-bottom-width:3px}.num{white-space:nowrap}.num button{width:40px;height:40px;border:1.5px solid var(--ink);border-radius:50%;background:none;line-height:1;cursor:pointer}.num button:disabled{opacity:.35}.num output{display:inline-block;min-width:1.6em;text-align:center}.err{display:block;line-height:1.5;color:#8c1c06;font-size:19px}.ok{border:0;background:var(--ink);color:#ffe3bd;border-radius:40px;padding:15px 30px;cursor:pointer;margin-top:12px;line-height:1.3}.ok:hover{background:#2c3550}
+.isday{--moon:#1c2233}.isday .say,.isday .foot,.isday #go{opacity:0;visibility:hidden}.isday header button.bare:hover{color:#8c1c06}
+@media(max-width:760px){.say h1{font-size:44px}.say p{font-size:17px;max-width:11.5em}#day{background:#ffecd199;grid-template-columns:1fr;gap:26px;padding-top:14px}#day h2{font-size:62px}#days button{grid-template-columns:6.8em 1fr auto;font-size:17px;padding:7px 2px}#days b{font-size:22px}form{font-size:20px}}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.01s!important}}
+</style></head><body><canvas></canvas>
+<header><b>退潮去</b><button class="bare" data-day>直接约一趟</button></header>
+<div class="say" aria-live="polite"><h1>把月亮<br>放下来。</h1><p>按住它往下拖，滚轮也行。</p></div>
+<input type="range" id="moon" min="0" max="100" step="2" value="0" aria-label="月亮的高低，越低海退得越远">
+<button id="go"><span>走过去</span></button>
+<div class="foot"><span class="read">17:52，水位 4.3 米</span><button class="bare" id="snd" aria-pressed="false">听海</button></div>
+<section id="day" aria-label="约一趟"><div><h2>天亮了。</h2><p class="who">夜里那一趟是给你看的，没有人带队。真的滩，白天跟林阿海走。他在白礁湾走了三十一年，他走最前面，他女儿走最后面，中间最多十个人。</p><p class="who">起雾、打雷，不下滩。早上七点短信告诉你，不去的全额退。白礁湾渔村晒场，16 路终点站往海边走十分钟。</p></div><div><div id="days"></div><form novalidate></form></div></section>
+<script>
+<!--include tide.js-->
+<!--include book.js-->
+<!--include g3.js-->
+</script></body></html>
