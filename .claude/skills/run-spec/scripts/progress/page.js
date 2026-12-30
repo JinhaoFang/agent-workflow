@@ -50,7 +50,7 @@ function title() {
       : "工单状态暂未更新";
   if (s.questions.length) return `有 ${s.questions.length} 件事等你决定`;
   if (s.rev || s.walk?.on)
-    return `${s.run.length ? "" : "这一批做完了，"}正在${[s.walk?.on && "试跑", s.rev && "审查"].filter(Boolean).join("和")}`;
+    return `${!s.run.length && s.done > 0 ? "这一批做完了，" : ""}正在${[s.walk?.on && "试跑", s.rev && "审查"].filter(Boolean).join("和")}`;
   if (s.verifying) return "正在验证";
   if (s.closed) return "全部做完";
   if (s.end?.stale) return "工单都关了，暂时查不到 PR 状态";

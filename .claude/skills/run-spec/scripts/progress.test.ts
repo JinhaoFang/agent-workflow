@@ -539,6 +539,13 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
       appendFileSync(pi, line({ type: "message", timestamp: iso(1), message: { role: "user", content: "禁止泄露" } }));
       assert.doesNotMatch(await view(), /可能在等你/);
     });
+    await t.test("审查时至少关闭一张工单才提示这一批做完了", async () => {
+      activity("codex", true);
+      save(github, { spec, body: "", children: [issue(11), issue(12)] });
+      assert.match(await view(), /<h1>正在审查<\/h1>/);
+      save(github, { spec, body: "", children: [issue(11, "", true), issue(12)] });
+      assert.match(await view(), /<h1>这一批做完了，正在审查<\/h1>/);
+    });
     await t.test("审查 4：唯一工单关闭，最后的审查和试跑优先，只有打开的 PR 才等合并", async () => {
       const closed = { spec, body: "", children: [issue(11, "", true)] };
       save(github, closed);
