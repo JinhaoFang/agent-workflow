@@ -49,7 +49,7 @@ description: 界面设计的判断：先定好看要撑起多少，再从谁在�
 - 给人看的（官网、介绍、作品、汇报、文档）：[pages.md](references/pages.md)。
 - 定在中间或不平常这两档的，再加 [showcase.md](references/showcase.md)。
 
-新页面、大改版、要给几个方向时，加上 [directions.md](references/directions.md)：什么事配什么形式，怎么想出结构真正不同的方向。
+新页面、大改版，先看 [directions.md](references/directions.md) 的第一节：什么事配什么形式。选定一种，把它做好。要拿几个方向给用户选的时候（`run-spec` 的原型就是），再照第二节想出结构真正不同的方向，每个都做；没人要选的，不用多做。
 
 ## 排出主次
 
