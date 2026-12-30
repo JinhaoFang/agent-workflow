@@ -1,7 +1,8 @@
-"""原型用的示例数据：把 PathJX #406 的派发、验证、审查记录和工单切成四个真实时刻。
+"""原型用的示例数据：把 PathJX #406 的派发、验证、审查记录和工单切成几个真实时刻，配齐页面的各种状态。
 
 输入是设计负责人整理的中间文件（/tmp/aw-v8/p2/pj.json、/tmp/aw-study/dep406.json），只在做原型时用一次；
 产物是同目录的 snap.json，嵌进 index.html。五段路线的归类是手工写的。
+“还没开始”把当时已做完的 3 张也算成没做；试跑停在哪、问题和选项、“数据不全”的时间是按当时的对话整理或设定的。
 """
 import json,datetime as D
 O=json.load(open('/tmp/aw-v8/p2/pj.json'))
@@ -46,10 +47,24 @@ def snap(key,label,t,**x):
     rl=[dict(k='r',s=r['s'],e=min(r['e'],t),ok=True,r=r['e']>t) for r in O['review'] if r['s']<=t and '406' in r['name']]
     stages=[dict(name=s,items=[dict(n=k['n'],t=name[k['n']],s='done' if k in done else 'run' if k['n'] in ids else 'wait') for k in vis if stage.get(k['n'])==s]) for s in ST]
     base=[dict(n=k['n'],t=name[k['n']],s='done' if k in done else 'run' if k['n'] in ids else 'wait') for k in vis if k['n'] not in stage]
-    out=dict(key=key,label=label,t=t,start=start,total=len(vis),done=len(done),med=med,run=[dict(n=d['n'],t=name[d['n']],a=d['a'],m=d['m'],s=d['s'],k=d['k']) for d in run],rev=len(rr),revs=min((r['s'] for r in rr),default=None),ver=[dict(s=v['s'],n=v['n']) for v in vr],ev=[dict(t=e[0],k=e[1],w=e[2],n=e[3],name=name.get(e[3],'')) for e in seen[:14]],next=nxt,lanes=lanes,reviews=rl,stages=stages,base=base,walk=0,silent={},ask=None,off=None)
+    out=dict(key=key,label=label,t=t,start=start,total=len(vis),done=len(done),med=med,run=[dict(n=d['n'],t=name[d['n']],a=d['a'],m=d['m'],s=d['s'],k=d['k']) for d in run],rev=len(rr),revs=min((r['s'] for r in rr),default=None),ver=[dict(s=v['s'],n=v['n']) for v in vr],ev=[dict(t=e[0],k=e[1],w=e[2],n=e[3],name=name.get(e[3],'')) for e in seen[:14]],next=nxt,lanes=lanes,reviews=rl,stages=stages,base=base,walk=None,silent={},ask=None,off=None)
     out.update(x); return out
 ask=dict(q='要不要改写一条已经推送的提交说明？',why='它的类型写错了，合并前的检查一直拦着，现在一张都合不进去。',opts=[['改','代码一字不差，只影响工作分支，main 不动',True],['不改','所有合并继续停着',False]],since=at('12-26 04:50'),block=3)
 rev=[['12-25','增加“结果核查”','训练好的模型错在哪，要让使用者自己看得出，不能只靠开发者发现'],['12-25','补画导入标注的三步','原来的原型没有画到，执行的人没法照着做'],['12-25','离开页面不丢没提交的修改','阅片医生走查时发现'],['12-25','两版不能比较时改用固定下限','第一次训练没有上一版可比']]
-S=[snap('normal','平常',at('12-26 22:10'),rev_log=rev),snap('ask','等你决定',at('12-26 08:50'),ask=ask,rev_log=rev),snap('stuck','有派发卡住',at('12-26 16:20'),silent={'455':at('12-26 14:16')},rev_log=rev),snap('off','会话断开',at('12-29 03:00'),off=at('12-28 23:40'),walk=5,rev_log=rev)]
-json.dump(S,open('/tmp/aw-v8/p2/snap.json','w'),ensure_ascii=False,separators=(',',':'))
-for s in S: print(s['label'],s['total'],s['done'],[ (r['n'],r['a'],(s['t']-r['s'])//60) for r in s['run']],s['rev'],s['ver'],s['med'],len(s['lanes']),[ (x['name'],len(x['items'])) for x in s['stages']],len(s['base'])); print('  ',[(e['w'],e['n']) for e in s['ev'][:5]],[(n['n'],n['w']) for n in s['next'][:5]])
+walk=lambda n,t,note='',on=False: dict(n=n,t=t,note=note,on=on)
+W2=walk(2,at('12-27 13:05'),'几百张切片一起训练时，方案超过上限，批准不了')
+S=[]
+x=snap('new','还没开始',at('12-25 09:00'),rev_log=[])
+for g in x['stages']+[dict(items=x['base'])]:
+    for i in g['items']: i['s']='wait'
+x.update(done=0,run=[],ev=[],lanes=[],ver=[],start=None,next=[dict(n=i['n'],t=i['t'],w='可以开工' if not dep.get(i['n']) else '等前面的工单') for g in [dict(items=x['base'])]+x['stages'] for i in g['items']]); S.append(x)
+S.append(snap('normal','平常',at('12-26 22:10'),walk=walk(1,at('12-26 14:30'),'标注导入后数量对不上，冻结不了'),rev_log=rev))
+S.append(snap('ask','等你决定',at('12-26 08:50'),ask=ask,rev_log=rev))
+S.append(snap('stuck','有派发卡住',at('12-26 16:20'),silent={'455':at('12-26 14:16')},walk=walk(1,at('12-26 14:30'),'标注导入后数量对不上，冻结不了'),rev_log=rev))
+S.append(snap('review','试跑和审查',at('12-28 04:23'),walk=walk(2,at('12-28 04:19'),'',True),rev_log=rev))
+S.append(snap('done','全部做完',at('12-30 00:10'),ver=[],walk=walk(5,at('12-29 21:30')),rev_log=rev,end=dict(pr=501,since=at('12-29 23:58'),left=6)))
+S.append(snap('off','会话断开',at('12-29 03:00'),off=at('12-28 23:40'),walk=walk(5,at('12-28 18:10')),rev_log=rev))
+S.append(snap('miss','数据不全',at('12-26 22:10'),now=at('12-26 22:57'),miss=at('12-26 21:40'),walk=walk(1,at('12-26 14:30'),'标注导入后数量对不上，冻结不了'),rev_log=rev))
+S.append(dict(key='empty',label='没有在做的',t=at('12-30 09:00'),past=[dict(t='PathJX 平台首版 P1A',x=at('12-30 00:40'),n=84,d=4.6),dict(t='agent-workflow v7',x=at('12-22 16:00'),n=21,d=1.2)]))
+json.dump(S,open(__file__.rsplit('/',1)[0]+'/snap.json','w') if '/' in __file__ else open('snap.json','w'),ensure_ascii=False,separators=(',',':'))
+for s in S: print(s['label'],s.get('total'),s.get('done'),len(s.get('run',[])),s.get('rev'),len(s.get('next',[])))
