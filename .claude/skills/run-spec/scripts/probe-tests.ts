@@ -1,7 +1,7 @@
-/** probe-tests：在当前工作区逐处替换并运行相关测试。工作区独立互斥，先记原文，移开现场文件核对后只向空位链接；异常退出后重跑可恢复。 */
+/** probe-tests：逐处替换并运行测试。换下的文件保留在工作区 git 目录，结束时检查，下次启动才清理；中断后凭 probe-tests.json 还原。 */
 import { spawn } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { commandText } from "./dispatch/watchdog.ts";
 import { mutated, sample, type Change } from "./probe-sample.ts";
@@ -33,6 +33,7 @@ export function checkProbeState(worktree: string) {
     throw new CheckFailure(`${running}probe-tests 尚未还原 ${file}；若中断后仍有备份，请在该工作区重跑 probe-tests 自动还原；若提示并发修改，请核对现场文件与 ${backup} 的 source，保留所需内容后再移走备份。若已误提交，请提交修复后再合并。`);
   }
   if (running) throw new CheckFailure(`${running}锁目录：${path}`);
+  return dir;
 }
 
 function lock(dir: string) {
@@ -61,64 +62,79 @@ function lock(dir: string) {
 
 const hash = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 
-type Backup = { path: string; source: string; digest: string; hold?: string };
+type Backup = { path: string; source: string; digest: string; hold?: string; mode?: number };
+
+function matches(file: string, expected: string) {
+  const before = lstatSync(file, { bigint: true });
+  return before.isFile() && hash(readFileSync(file)) === expected &&
+    lstatSync(file, { bigint: true }).mtimeNs === before.mtimeNs;
+}
+
+function inspectHolds(dir: string, clean = false, recovered?: string) {
+  const warnings: string[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith("probe-tests.json.hold-")) continue;
+    const hold = join(dir, name);
+    const record = join(hold, "record.json");
+    if (!existsSync(record)) {
+      if (readdirSync(hold).length) warnings.push(`probe-tests 缺少原文记录，请核对移开的文件：${hold}`);
+      else if (clean) rmdirSync(hold);
+      continue;
+    }
+    const { path, source, digest }: Backup = JSON.parse(readFileSync(record, "utf8"));
+    const files = [[join(hold, "original"), hash(source)], [join(hold, "previous"), digest]]
+      .filter(([file]) => existsSync(file));
+    const changed = files.filter(([file, expected]) => !matches(file, expected)).map(([file]) => file);
+    if (changed.length) warnings.push(conflict(path, record, changed.join("、")).message);
+    else if (clean && hold !== recovered) {
+      for (const [file] of files) unlinkSync(file);
+      unlinkSync(record);
+      rmdirSync(hold);
+    }
+  }
+  return warnings.join("\n");
+}
+
+export function probeCleanupReason(worktree: string) {
+  try {
+    return inspectHolds(checkProbeState(worktree));
+  } catch (error) { return (error as Error).message; }
+}
 
 function conflict(path: string, backup: string, saved?: string) {
   return new Error(`${path} 已被另外修改，停止抽样。请核对现场文件 ${path}${saved ? ` 和移开的版本 ${saved}` : ""}，原文在 ${backup} 的 source，勿直接覆盖。`);
 }
 
-function putBack(saved: string, path: string, backup: string) {
-  try { linkSync(saved, path); }
-  catch { throw conflict(path, backup, saved); }
-  unlinkSync(saved);
-}
-
-function replace(backup: string, path: string, saved: string, expected: string, text: string, original?: string) {
+function replace(backup: string, path: string, saved: string, expected: string, text: string, mode: number) {
   const temp = `${path}.probe-tests-${process.pid}`;
-  if (original && existsSync(original)) linkSync(original, temp);
-  else writeFileSync(temp, text, { flag: "wx", mode: lstatSync(path).mode });
+  writeFileSync(temp, text, { flag: "wx", mode });
   try {
+    chmodSync(temp, mode);
+    if (existsSync(saved)) throw conflict(path, backup, saved);
     renameSync(path, saved);
-    try {
-      if (!lstatSync(saved).isFile() || hash(readFileSync(saved)) !== expected) throw conflict(path, backup);
-      linkSync(temp, path);
-    } catch (error) {
-      putBack(saved, path, backup);
-      throw error;
+    if (!matches(saved, expected)) {
+      if (!existsSync(path)) linkSync(saved, path);
+      throw conflict(path, backup, saved);
     }
-    if (hash(readFileSync(saved)) !== expected) throw conflict(path, backup, saved);
-    if (original) unlinkSync(saved);
-    if (hash(readFileSync(path)) !== hash(text)) throw conflict(path, backup);
+    try { linkSync(temp, path); }
+    catch { throw conflict(path, backup, saved); }
+    if (!matches(path, hash(text))) throw conflict(path, backup, saved);
   } finally { unlinkSync(temp); }
 }
 
 function restore(backup: string) {
-  const { path, source, digest, hold }: Backup = JSON.parse(readFileSync(backup, "utf8"));
-  const saved = hold && join(hold, "previous");
-  if (saved && existsSync(saved)) {
-    if (!existsSync(path)) putBack(saved, path, backup);
-    else {
-      const previous = hash(readFileSync(saved));
-      if (previous !== digest && previous !== hash(source)) throw conflict(path, backup, saved);
-      unlinkSync(saved);
-    }
+  const { path, source, digest, hold = mkdtempSync(`${backup}.hold-`), mode }: Backup = JSON.parse(readFileSync(backup, "utf8"));
+  const original = join(hold, "original");
+  const previous = join(hold, "previous");
+  if (!existsSync(path)) linkSync(original, path);
+  else {
+    const current = hash(readFileSync(path));
+    if (current === digest) replace(backup, path, previous, digest, source, mode ?? lstatSync(path).mode);
+    else if (current !== hash(source)) throw conflict(path, backup, existsSync(previous) ? previous : undefined);
   }
-  const original = hold && join(hold, "original");
-  if (original && existsSync(original)) {
-    if (!existsSync(path)) putBack(original, path, backup);
-    else if (hash(readFileSync(original)) !== hash(source)) throw conflict(path, backup, original);
-  }
-  const current = hash(readFileSync(path));
-  if (current !== hash(source)) {
-    if (current !== digest) throw conflict(path, backup);
-    const dir = hold ?? mkdtempSync(`${path}.hold-`);
-    replace(backup, path, join(dir, "previous"), digest, source, join(dir, "original"));
-    if (!hold) rmdirSync(dir);
-  }
-  if (original && existsSync(original)) unlinkSync(original);
-  if (hold && existsSync(hold)) rmdirSync(hold);
-  unlinkSync(backup);
-  return path;
+  if (existsSync(original) && !matches(original, hash(source))) throw conflict(path, backup, original);
+  renameSync(backup, join(hold, "record.json"));
+  return { path, hold };
 }
 
 async function probe(root: string, backup: string, candidates: Change[], command: string[], seed: number, automatic: boolean) {
@@ -176,16 +192,23 @@ async function probe(root: string, backup: string, candidates: Change[], command
       const path = join(root, item.file);
       const source = item.source;
       const text = mutated(item);
-      const hold = mkdtempSync(`${lstatSync(path).dev === lstatSync(backupDir).dev ? backup : path}.hold-`);
-      writeFileSync(`${backup}.tmp`, JSON.stringify({ path, source, digest: hash(text), hold }), { mode: 0o600 });
+      const { mode, dev } = lstatSync(path);
+      if (dev !== lstatSync(backupDir).dev) throw new Error(`${path} 和工作区 git 目录不在同一文件系统，无法安全移走文件`);
+      const hold = mkdtempSync(`${backup}.hold-`);
+      writeFileSync(`${backup}.tmp`, JSON.stringify({ path, source, digest: hash(text), hold, mode }), { mode: 0o600 });
       renameSync(`${backup}.tmp`, backup);
-      replace(backup, path, join(hold, "original"), hash(source), text);
+      const original = join(hold, "original");
+      replace(backup, path, original, hash(source), text, mode);
       try {
+        if (!matches(original, hash(source))) throw conflict(path, backup, original);
         if (await run(Math.max(2000, duration * 3))) missed.push(item);
       } finally {
         restore(backup);
       }
     }
+    const warning = inspectHolds(backupDir);
+    if (warning) throw new Error(warning);
+    console.log(`换下的文件保留在 ${backup}.hold-*/，下次启动核对后清理。`);
     console.log(`测试没发现的改动：${missed.length} 处`);
     for (const item of missed) {
       const column = item.start - item.source.lastIndexOf("\n", item.start - 1);
@@ -204,7 +227,8 @@ export const probeTestsCommand: Command = {
 默认按原始测试耗时估算，目标总用时约 3 分钟，抽样 3–20 处；--count 指定处数，可改位置不足时取全部。
 省略源文件时取相对集成分支分叉点或 --base 改过的非测试行。
 先跑原始测试，再逐处就地改文件并还原。运行时别在同一个工作区同时跑其他测试或开发服务。
-强杀后重跑自动恢复；发现并发修改时停止，手动还原前请核对现场文件和工作区 git 目录 probe-tests.json 的 source 原文。
+强杀后重跑自动恢复；并发修改时停止，按提示核对现场文件、移开的版本和备份中的 source 原文。
+换下的文件保留在工作区 git 目录 probe-tests.json.hold-*/，下次启动只清理内容未变的备份。
 测试超时（原始耗时三倍，至少两秒）算发现；退出 0 不代表测试充分。`,
   options: { count: { type: "string" }, seed: { type: "string" }, base: { type: "string" } },
   positionals: 0, optionalPositionals: Infinity, textPositionals: true, passthrough: true,
@@ -227,7 +251,10 @@ export const probeTestsCommand: Command = {
     const release = lock(dir);
     try {
       const backup = join(dir, "probe-tests.json");
-      if (existsSync(backup)) console.log(`上次运行中断，已还原 ${restore(backup)}`);
+      const recovered = existsSync(backup) ? restore(backup) : undefined;
+      if (recovered) console.log(`上次运行中断，已还原 ${recovered.path}`);
+      const warning = inspectHolds(dir, true, recovered?.hold);
+      if (warning) throw new Error(warning);
       const changes = sample(root, files, values.base as string | undefined, count, seed);
       await probe(root, backup, changes, command, seed, values.count === undefined);
     } finally { release(); }

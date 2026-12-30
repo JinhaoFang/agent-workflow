@@ -22,6 +22,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { batchResources, withBatchLock } from "./land-resources.ts";
+import { probeCleanupReason } from "./probe-tests.ts";
 import { rebaseDirectory } from "./land-steps.ts";
 import { printKeptDirectory } from "./ignored-artifacts.ts";
 import { checkScorecard } from "./scorecard.ts";
@@ -149,6 +150,7 @@ const cleanupSpec = (values: Values, spec: number, checkout: string): void => {
       else if (!existsSync(stage)) reason = "worktree 路径不存在";
       else if (rebaseDirectory(stage)) reason = "变基尚未结束";
       else if (git(stage, ["status", "--porcelain"])) reason = "worktree 不干净";
+      else reason = probeCleanupReason(stage);
     }
     if (reason) {
       if (tree?.branch) retained.add(tree.branch.replace(/^refs\/heads\//, ""));
@@ -177,6 +179,7 @@ const cleanupSpec = (values: Values, spec: number, checkout: string): void => {
     else if (!existsSync(tree.path)) reason = "worktree 路径不存在";
     else if (git(tree.path, ["status", "--porcelain"]))
       reason = "worktree 不干净";
+    else reason = probeCleanupReason(tree.path);
     if (reason) {
       retained.add(branch);
       if (tree.branch) retained.add(tree.branch.replace(/^refs\/heads\//, ""));
@@ -213,6 +216,8 @@ const cleanupSpec = (values: Values, spec: number, checkout: string): void => {
         throw new CheckFailure(`批量 worktree 状态已变化，已保留：${tree}`);
       if (git(tree, ["status", "--porcelain"]))
         throw new CheckFailure(`worktree 不干净，已保留：${tree}`);
+      const warning = probeCleanupReason(tree);
+      if (warning) throw new CheckFailure(`已保留 ${tree}：${warning}`);
       git(root, ["worktree", "remove", tree]);
       console.log(`已删除 worktree：${tree}`);
     }
@@ -262,6 +267,7 @@ export const cleanupCommand: Command = {
 记录名只匹配完整编号或编号后接 - 后缀，其他记录保留。
 验证日志只匹配 .log 文件，main 和其他 spec 工单的验证日志保留。
 同时清理 review-spec-<spec号>-<序号>.md、配对的 .json，以及 review-spec-<spec号>-<随机后缀>/ 输入快照目录。
+probe-tests 仍在运行、未还原或移开的文件有新改动时保留工作区。
 主工作区、当前工作区、分支不符、路径不存在或不干净的 worktree 跳过，
 对应本地与 origin 远端分支同时保留，预览与执行使用同一保留集合，以 1 退出；不强行删除 worktree。
 删除任何内容之前检查 spec 上的评分表评论（接受 run-spec-scorecard:v1/v2/v3）；没有有效评论或本 spec 的台账、派发记录

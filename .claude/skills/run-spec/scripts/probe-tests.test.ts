@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -111,16 +111,19 @@ const target = require('node:path').resolve('rules.py');
 const save = () => fs.renameSync('editor', target);
 const fd = stage === 'opened' ? fs.openSync(target, 'r+') : undefined;
 const write = fs.writeFileSync, link = fs.linkSync;
+let writes = 0;
 fs.writeFileSync = (path, ...args) => {
   write(path, ...args);
-  if (stage === 'before' && String(path).startsWith(target + '.probe-tests-')) save();
+  if (String(path).startsWith(target + '.probe-tests-')) {
+    writes++;
+    if (stage === 'before' && writes === 1 || stage === 'restore' && writes === 2) save();
+  }
 };
 fs.linkSync = (from, to) => {
   if (stage === 'vacant' && to === target && fs.existsSync('editor')) save();
   link(from, to);
-  if (stage === 'restore' && to.startsWith(target + '.probe-tests-')) save();
   if (to === target && stage === 'installed') save();
-  if (to === target && stage === 'opened') { write(fd, fs.readFileSync('editor')); fs.closeSync(fd); }
+  if (to === target && stage === 'opened' && writes === 1) { write(fd, fs.readFileSync('editor')); fs.closeSync(fd); }
 };
 require('node:module').syncBuiltinESMExports();`);
     if (stage === "delayed") {
@@ -139,8 +142,107 @@ if (fs.readFileSync('rules.py','utf8').includes('2 - 1')) fs.renameSync('editor'
       const saved = join(backup.hold, "original");
       assert.ok(result.stderr.includes(saved));
       assert.equal(readFileSync(saved, "utf8"), edit);
+      assert.equal(f.read(), original);
     } else assert.equal(f.read(), edit);
+    if (stage === "restore") {
+      const saved = join(backup.hold, "previous");
+      const retry = () => {
+        const result = f.run("rules.py:1-1", ...f.command);
+        assert.equal(result.status, 2, result.stdout + result.stderr);
+        assert.equal(readFileSync(saved, "utf8"), edit);
+        return result.stderr;
+      };
+      assert.ok(retry().includes(saved));
+      f.write("new", original.replace("+", "-"));
+      renameSync(join(f.cwd, "new"), join(f.cwd, "rules.py"));
+      assert.ok(retry().includes(saved));
+      f.write("rules.py", original);
+      renameSync(join(f.cwd, ".git/probe-tests.json"), join(f.cwd, "manual-backup"));
+      const warning = retry();
+      assert.match(warning, /缺少原文记录.*请核对移开的文件/);
+      assert.ok(warning.includes(backup.hold));
+    }
     assert.equal(f.read("seen").trim().split("\n").length, stage === "restore" || stage === "during" || stage === "delayed" ? 2 : 1);
+  });
+}
+
+function holds(cwd: string) {
+  const dir = join(cwd, ".git");
+  return readdirSync(dir).filter(name => name.startsWith("probe-tests.json.hold-")).map(name => join(dir, name));
+}
+
+test("正常还原保留权限、原文字节和所有换下的文件，下次启动清理且不干扰后续编辑", t => {
+  const f = fixture(t);
+  const source = original + "y = 3 * 4\r\n";
+  f.write("rules.py", source);
+  const path = join(f.cwd, "rules.py");
+  chmodSync(path, 0o751);
+  const status = f.git("status", "--porcelain");
+  const result = f.run("rules.py", "--", process.execPath, "-e", "");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(statSync(path).mode & 0o777, 0o751);
+  assert.deepEqual(readFileSync(path), Buffer.from(source));
+  assert.deepEqual(f.git("status", "--porcelain"), status);
+  assert.equal(holds(f.cwd).length, 2);
+  for (const hold of holds(f.cwd)) {
+    assert.equal(readFileSync(join(hold, "original"), "utf8"), source);
+    assert.notEqual(readFileSync(join(hold, "previous"), "utf8"), source);
+  }
+  f.write("rules.py", original);
+  const next = f.run("rules.py:1-1", ...f.command);
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(holds(f.cwd), []);
+  assert.equal(f.read(), original);
+});
+
+for (const late of [false, true]) {
+  test(`编辑器先打开抽样文件，${late ? "命令退出" : "还原"}后才写入，保留内容并指出位置`, async t => {
+    const f = fixture(t);
+    const edit = original + "# editor saved via fd\n";
+    f.write("test.cjs", `const fs = require('node:fs');
+if (fs.readFileSync('rules.py','utf8').includes('2 - 1')) {
+  fs.writeFileSync('ready', '');
+  const timer = setInterval(() => { if (fs.existsSync('resume')) clearInterval(timer); }, 10);
+}`);
+    f.write("wait.cjs", `const fs = require('node:fs'), link = fs.linkSync;
+fs.linkSync = (from, to) => {
+  link(from, to);
+  if (to === require('node:path').resolve('rules.py') && fs.existsSync('resume')) {
+    fs.writeFileSync('restored', '');
+    while (!fs.existsSync('saved')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+};
+require('node:module').syncBuiltinESMExports();`);
+    const child = spawn(process.execPath, [...(late ? [] : ["--require", "./wait.cjs"]), ...cli, "rules.py", ...f.command], { cwd: f.cwd, timeout: 10000, killSignal: "SIGKILL" });
+    const exit = once(child, "exit");
+    let stderr = "";
+    child.stderr.on("data", chunk => stderr += chunk);
+    async function wait(file: string) {
+      for (let i = 0; i < 250 && !existsSync(join(f.cwd, file)); i++) await delay(20);
+      assert.ok(existsSync(join(f.cwd, file)), file + stderr);
+    }
+    await wait("ready");
+    const fd = openSync(join(f.cwd, "rules.py"), "r+");
+    try {
+      f.write("resume", "");
+      if (late) assert.equal((await exit)[0], 0, stderr);
+      else await wait("restored");
+      assert.equal(f.read(), original);
+      writeFileSync(fd, edit);
+    } finally { closeSync(fd); f.write("saved", ""); }
+    const [hold] = holds(f.cwd);
+    const saved = join(hold, "previous");
+    const record = join(hold, "record.json");
+    if (!late) {
+      assert.equal((await exit)[0], 2, stderr);
+      assert.ok(stderr.includes(saved) && stderr.includes(record) && stderr.includes("rules.py"), stderr);
+    }
+    const next = f.run("rules.py:1-1", ...f.command);
+    assert.equal(next.status, 2, next.stderr);
+    assert.ok(next.stderr.includes(saved) && next.stderr.includes(record) && next.stderr.includes("rules.py"), next.stderr);
+    assert.equal(JSON.parse(readFileSync(record, "utf8")).source, original);
+    assert.equal(readFileSync(saved, "utf8"), edit);
+    assert.equal(f.read(), original);
   });
 }
 
