@@ -33,7 +33,7 @@ function defaultBase(root: string) {
   return git(root, ["merge-base", integration, "HEAD"]);
 }
 
-function targets(root: string, files: string[], base?: string) {
+export function targets(root: string, files: string[], base?: string) {
   const selected = new Map<string, Range[]>();
   function add(path: string, ranges: Range[]) {
     const file = relative(root, path);
@@ -50,7 +50,7 @@ function targets(root: string, files: string[], base?: string) {
     return selected;
   }
   const ref = base ? git(root, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]) : defaultBase(root);
-  const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--diff-filter=AMT"];
+  const diff = ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--diff-filter=AMT"];
   const list = (args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 32 << 20 }).split("\0").filter(Boolean);
   const changed = list([...diff, "--name-only", "-z", ref, "--"]);
   const untracked = new Set(list(["ls-files", "--others", "--exclude-standard", "-z"]));
@@ -106,14 +106,15 @@ const replacements = new Map<string, string[]>([
   ["//", ["*"]],
 ]);
 
-export function sample(root: string, files: string[], base: string | undefined, count: number, seed: number) {
+export function sample(root: string, selected: ReturnType<typeof targets>, count: number, seed: number) {
   const pool: (Change & { valid: (text: string) => boolean })[] = [];
   const random = (limit: number) => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return Math.floor(seed / 2 ** 32 * limit);
   };
-  for (const [file, ranges] of targets(root, files, base)) {
+  for (const [file, ranges] of selected) {
     const path = join(root, file);
+    if (realpathSync(path) !== path) throw new Error(`副本中的源文件不能经过软链接：${file}`);
     const bytes = readFileSync(path);
     const source = bytes.toString();
     if (!bytes.equals(Buffer.from(source))) throw new Error(`不是 UTF-8 文件：${file}`);

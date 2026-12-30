@@ -5,7 +5,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkProbeState } from "./probe-tests.ts";
 import { landBatch } from "./land-batch.ts";
 import { checkFastForward, install, rebaseDirectory, registeredTree, saveJournal, ticketCleanup, verificationSignature, verifySelected } from "./land-steps.ts";
 import { entry, CheckFailure, dispatchConfig, git, github, ticketIntegration, type Command, type Values } from "./shared.ts";
@@ -53,7 +52,6 @@ const landAttempt = async (
   let rebase: string | undefined;
   if (!merged && (!registered || !existsSync(worktree))) throw new CheckFailure(`工单 worktree 不存在：${worktree}`);
   if (registered && existsSync(worktree)) {
-    checkProbeState(worktree);
     rebase = rebaseDirectory(worktree);
     if (rebase) {
       attempt.step = "rebase";
@@ -124,7 +122,6 @@ const landAttempt = async (
     attempt.step = "merge";
     if (git(root, ["branch", "--show-current"]) !== integration || git(root, ["rev-parse", "HEAD"]) !== base || git(root, ["rev-parse", branch]) !== commit)
       throw new CheckFailure("验证期间分支已变化，未快进；请核对后重跑");
-    checkProbeState(worktree);
     checkFastForward(root, commit);
     git(root, ["merge", "--no-overwrite-ignore", "--ff-only", commit]);
     console.log(`已快进合并 ${branch} → ${integration}`);
@@ -159,7 +156,6 @@ export const landCommand: Command = {
   execute: land,
   help: `${entry} land <工单> [工单…] [--dry-run]
 主工作区必须干净且在集成分支上；工单 worktree 干净且有新提交。
-任一工单正在运行 probe-tests 或仍有未还原的备份时停止；中断后在该工作区重跑 probe-tests 还原，误提交的改动须提交修复。
 同一 spec 多张工单按参数顺序在独立 worktree 变基，全批只安装、验证一次；逐段选层，有一段要求完整验证就整批跑完整验证。
 验证通过后只推送该批次的快进提交，再快进本地、逐张复制和清理。远端接受推送前不改本地集成分支和工单分支。
 冲突按输出在批量工作区解决并暂存，重跑原命令。验证失败可按输出单独 land；拒推后重跑，基线、工单提交和验证要求不变则跳过已通过的验证。

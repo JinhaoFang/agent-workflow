@@ -158,9 +158,9 @@ process.stdout.write(JSON.stringify(response.value));
 `,
     { mode: 0o755 },
   );
-  const run = (args: string[] = ["17"], cwd = root, preload: string[] = []) => {
+  const run = (args: string[] = ["17"], cwd = root) => {
     rmSync(log, { force: true });
-    const result = spawnSync(process.execPath, [...preload, cli, "cleanup", ...args, "--no-scorecard"], {
+    const result = spawnSync(process.execPath, [cli, "cleanup", ...args, "--no-scorecard"], {
       cwd,
       encoding: "utf8",
       timeout: 30000,
@@ -200,42 +200,6 @@ process.stdout.write(JSON.stringify(response.value));
     cleanup: () => rmSync(temporary, { recursive: true, force: true }),
   };
 };
-
-test("cleanup 预览和删除都保留有迟到保存的工作区和分支，未变的存放处不阻碍清理", t => {
-  const f = fixture();
-  t.after(f.cleanup);
-  const tree = f.worktrees.get(1)!;
-  writeFileSync(join(tree, "rules.py"), "x = 2 + 1\n");
-  f.git(["add", "rules.py"], tree);
-  f.git(["commit", "-m", "rules"], tree);
-  const probe = spawnSync(process.execPath, [cli, "probe-tests", "rules.py", "--", process.execPath, "-e", ""], { cwd: tree, encoding: "utf8" });
-  assert.equal(probe.status, 0, probe.stderr);
-  const dir = f.git(["rev-parse", "--absolute-git-dir"], tree);
-  const hold = join(dir, readdirSync(dir).find(name => name.startsWith("probe-tests.json.hold-"))!);
-  const saved = join(hold, "previous");
-  const mutation = readFileSync(saved);
-  const editor = join(f.temporary, "save.cjs");
-  writeFileSync(editor, `const log = console.log;
-console.log = (...args) => {
-  log(...args);
-  if (args[0] === ${JSON.stringify(`删除 worktree：${tree}`)}) require('node:fs').writeFileSync(${JSON.stringify(saved)}, 'editor save');
-};`);
-  const race = f.run(["17"], f.root, ["--require", editor]);
-  assert.equal(race.status, 1, race.stdout + race.stderr);
-  assert.ok(race.stderr.includes(saved), race.stderr);
-  assert.equal(readFileSync(saved, "utf8"), "editor save");
-  for (const args of [["17", "--dry-run"], ["17"]]) {
-    const result = f.run(args);
-    assert.equal(result.status, 1, result.stderr);
-    assert.ok(result.stdout.includes(saved) && result.stdout.includes("rules.py"), result.stdout);
-    assert.equal(readFileSync(saved, "utf8"), "editor save");
-    assert.equal(f.git(["branch", "--show-current"], tree), "ticket/1");
-  }
-  writeFileSync(saved, mutation);
-  const result = f.run();
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(tree), false);
-});
 
 test("cleanup lists and removes owned review-spec outputs while preserving other and default names", () => {
   const f = fixture();
