@@ -23,7 +23,7 @@ function fixture(t: TestContext) {
   git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "base");
   git("checkout", "-qb", "ticket/103");
   write("rules.py", original);
-  const run = (...args: string[]) => spawnSync(process.execPath, [...cli, ...args], { cwd, encoding: "utf8", timeout: 15000 });
+  const run = (...args: string[]) => spawnSync(process.execPath, [...cli, ...args], { cwd, encoding: "utf8", timeout: 30000 });
   const command = ["--", process.execPath, "test.cjs", "--help", "two words"];
   write("test.cjs", `const fs = require('fs');
 if(process.argv[2] !== '--help' || process.argv[3] !== 'two words') process.exit(2);
@@ -105,6 +105,24 @@ if (fs.readFileSync('rules.py','utf8').includes('2 - 1')) {
   fs.writeFileSync('ready', String(process.pid));
   setTimeout(() => {}, 10000);
 }`;
+
+test("慢基线按三分钟预算缩减抽样，指定处数则不受默认上限影响", t => {
+  const f = fixture(t);
+  const source = "x = 2 + 1\n".repeat(24);
+  f.write("rules.py", source);
+  f.write("test.cjs", f.read("test.cjs") + `
+if (fs.readFileSync('rules.py','utf8') === ${JSON.stringify(source)}) setTimeout(() => {}, 10000);`);
+  const result = f.run("rules.py", ...f.command);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /原始测试耗时.*3 分钟/);
+  const count = Number(result.stdout.match(/准备改 (\d+) 处/)?.[1]);
+  const duration = Number(result.stdout.match(/原始测试耗时 ([\d.]+) 秒/)?.[1]);
+  assert.ok(count <= 16 && (count + 1) * duration >= 160, result.stdout);
+  assert.equal(f.read("seen").trim().split("\n").length, count + 1);
+  f.write("test.cjs", "");
+  assert.match(f.run("rules.py", "--count", "22", ...f.command).stdout, /准备改 22 处/);
+  assert.equal(f.read(), source);
+});
 
 test("卡住算发现并还原", t => {
   const f = fixture(t);

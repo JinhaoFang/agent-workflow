@@ -12,6 +12,29 @@ export function probeInstruction(root: string) {
   return `改了带规则或分支的代码：测试写完后跑一次 \`${command} <相关测试命令…>\`，它随机改坏几处你改过的代码，看测试发现不发现。没发现的逐条想：以后有人这样改坏了，用的人会碰到什么？说得出来的补测试，说不出来的不补，汇报里写一句。`;
 }
 
+function isRunning(pid: string) {
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    return false;
+  }
+}
+
+export function checkProbeState(worktree: string) {
+  const dir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+  const path = join(dir, "probe-tests.lock");
+  const backup = join(dir, "probe-tests.json");
+  const [pid] = existsSync(path) ? readdirSync(path) : [];
+  const running = pid && isRunning(pid) ? `${worktree} 正在运行 probe-tests（PID ${pid}），请先等待结束或中断以自动还原。` : "";
+  if (existsSync(backup)) {
+    const file = JSON.parse(readFileSync(backup, "utf8")).path;
+    throw new CheckFailure(`${running}probe-tests 尚未还原 ${file}；若中断后仍有备份，请在该工作区重跑 probe-tests 自动还原，或将 ${backup} 的 source 写回该文件并核对无误后移走备份。若已误提交，请提交修复后再合并。`);
+  }
+  if (running) throw new CheckFailure(`${running}锁目录：${path}`);
+}
+
 function lock(dir: string) {
   const path = join(dir, "probe-tests.lock");
   const tmp = mkdtempSync(`${path}-`);
@@ -20,15 +43,8 @@ function lock(dir: string) {
   try {
     if (existsSync(path)) {
       const [pid] = readdirSync(path);
-      if (pid) {
-        try {
-          process.kill(Number(pid), 0);
-          throw new CheckFailure(`本工作区已经有 probe-tests 在运行（PID ${pid}）`);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-          unlinkSync(join(path, pid));
-        }
-      }
+      if (pid && isRunning(pid)) throw new CheckFailure(`本工作区已经有 probe-tests 在运行（PID ${pid}）`);
+      if (pid) unlinkSync(join(path, pid));
       rmdirSync(path);
     }
     renameSync(tmp, path);
@@ -61,7 +77,7 @@ function restore(backup: string) {
   return path;
 }
 
-async function probe(root: string, backup: string, changes: Change[], command: string[], seed: number) {
+async function probe(root: string, backup: string, candidates: Change[], command: string[], seed: number, automatic: boolean) {
   let interrupted = false;
   let pid: number | undefined;
   function kill() {
@@ -104,6 +120,9 @@ async function probe(root: string, backup: string, changes: Change[], command: s
     const start = performance.now();
     if (!await run(300_000, true)) throw new CheckFailure("原始测试未通过，未改动源文件");
     const duration = performance.now() - start;
+    const limit = Math.max(3, Math.min(20, Math.floor(180_000 / duration) - 1));
+    const changes = automatic ? candidates.slice(0, limit) : candidates;
+    if (automatic) console.log(`原始测试耗时 ${(duration / 1000).toFixed(2)} 秒，按总用时约 3 分钟估算（3–20 处），计划抽样 ${limit} 处${changes.length < limit ? `，仅有 ${changes.length} 处可改` : ""}。`);
     console.log(`准备改 ${changes.length} 处，预计约 ${Math.ceil(duration * changes.length / 1000)} 秒（--seed ${seed}）。`);
     if (!changes.length) { console.log("选定范围没有可改的位置。"); return; }
     console.log(`强杀后重跑会自动还原；手动还原：将 ${backup} 中的 source 原文写回 path 指向的文件。`);
@@ -137,7 +156,8 @@ async function probe(root: string, backup: string, changes: Change[], command: s
 export const probeTestsCommand: Command = {
   help: `${entry} probe-tests [<源文件>[:<起>-<止>]…] [--count <几处>] [--seed <整数>] [--base <提交>] -- <测试命令…>
 支持 Python（Python 3.8+）、TypeScript、JavaScript（含 .tsx，使用目标仓库的 typescript）。
-默认抽样 20 处；省略源文件时取相对集成分支分叉点或 --base 改过的非测试行。
+默认按原始测试耗时估算，目标总用时约 3 分钟，抽样 3–20 处；--count 指定处数，可改位置不足时取全部。
+省略源文件时取相对集成分支分叉点或 --base 改过的非测试行。
 先跑原始测试，再逐处就地改文件并还原。运行时别在同一个工作区同时跑其他测试或开发服务。
 强杀后重跑自动恢复；也可从工作区 git 目录 probe-tests.json 的 source 手动还原到 path。
 测试超时（原始耗时三倍，至少两秒）算发现；退出 0 不代表测试充分。`,
@@ -164,7 +184,7 @@ export const probeTestsCommand: Command = {
       const backup = join(dir, "probe-tests.json");
       if (existsSync(backup)) console.log(`上次运行中断，已还原 ${restore(backup)}`);
       const changes = sample(root, files, values.base as string | undefined, count, seed);
-      await probe(root, backup, changes, command, seed);
+      await probe(root, backup, changes, command, seed, values.count === undefined);
     } finally { release(); }
   },
 };

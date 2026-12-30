@@ -18,7 +18,9 @@
  * Ledger assertions cover every stop/retry stage; TICKET_3_EVIDENCE saves rows.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   existsSync,
   mkdirSync,
@@ -1839,6 +1841,44 @@ else process.exitCode=91;
   };
   return { ...f, tree, run, unchanged, finished, heads, checks, ledger, env };
 };
+
+test("land 拦下运行中的 probe-tests 和强杀后误提交的改动，批量不合任何一张", async () => {
+  const f = batchFixture("probe");
+  const cwd = f.tree(22);
+  const ready = join(f.temporary, "ready");
+  const resume = join(f.temporary, "resume");
+  const source = "x = 2 + 1\n";
+  f.commit("rules.py", source, cwd);
+  const command = `const fs = require('node:fs');
+if (fs.readFileSync('rules.py','utf8').includes('-')) process.kill(process.ppid, 'SIGKILL');
+else {
+  fs.writeFileSync(process.argv[1], '');
+  const timer = setInterval(() => { if (fs.existsSync(process.argv[2])) clearInterval(timer); }, 20);
+  setTimeout(() => process.exit(1), 15000).unref();
+}`;
+  const child = spawn(process.execPath, [cli, "probe-tests", "rules.py", "--", process.execPath, "-e", command, ready, resume], { cwd });
+  const exit = once(child, "exit");
+  try {
+    for (let i = 0; i < 250 && !existsSync(ready); i++) await delay(20);
+    assert.ok(existsSync(ready));
+    assert.match(f.run(["land", "22"], 1).stderr, /正在运行 probe-tests.*还原/);
+    writeFileSync(resume, "");
+    assert.equal((await exit)[1], "SIGKILL");
+    const changed = readFileSync(join(cwd, "rules.py"), "utf8");
+    assert.equal(changed, "x = 2 - 1\n");
+    assert.match(f.run(["land", "22"], 1).stderr, /尚未还原.*rules.py.*重跑 probe-tests/);
+    f.commit("rules.py", changed, cwd);
+    const heads = f.heads();
+    for (const args of [["land", "22"], ["land", "21", "22"]]) {
+      assert.match(f.run(args, 1).stderr, /尚未还原.*rules.py.*提交修复/);
+      f.unchanged(heads);
+    }
+    assert.equal(existsSync(f.env.COUNTER), false);
+  } finally {
+    child.kill();
+    f.cleanup();
+  }
+});
 
 for (const pass of [true, false]) {
   test(`批量产物：验证${pass ? "通过" : "失败"}的证据和未声明可丢弃的文件不丢`, () => {

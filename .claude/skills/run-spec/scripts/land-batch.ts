@@ -11,6 +11,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { dirname, join, resolve } from "node:path";
 import { CheckFailure, dispatchConfig, git, github, ticketIntegration, type Values } from "./shared.ts";
 import { checkFastForward, install, rebaseDirectory, registeredTree, saveJournal, ticketCleanup, verificationSignature, verifySelected } from "./land-steps.ts";
+import { checkProbeState } from "./probe-tests.ts";
 import { batchResources, recoverStage, withBatchLock } from "./land-resources.ts";
 import { selectVerification, type VerificationLayer } from "./verification-layer.ts";
 import type { VerificationAttempt } from "./verification-ledger.ts";
@@ -86,6 +87,7 @@ const batchAttempt = async (values: Values, checkout: string, root: string, numb
     const registered = registeredTree(root, tree);
     const source = sourceOf(number);
     if (registered !== existsSync(tree) || (!registered && !copied)) throw new CheckFailure(`工单 worktree 状态不符：${tree}`);
+    if (registered) checkProbeState(tree);
     if (registered && (git(tree, ["branch", "--show-current"]) !== branch || rebaseDirectory(tree) || git(tree, ["status", "--porcelain"])))
       throw new CheckFailure(`工单 #${number} 必须在干净的 ${branch} 上：${tree}`);
     return { source, registered, branchExists: Boolean(source) };
