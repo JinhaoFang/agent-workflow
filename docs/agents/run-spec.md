@@ -18,7 +18,7 @@
 | `symlinkDirectories` | `[".agents"]` | 第三方技能（Matt 的技能），派出去的 agent 要读。 |
 | `acceptanceRoot` | `"out/qa"` | 验收产物不进 git。 |
 | `codexSandbox` | `"danger-full-access"` | 旧权限兼容项：工程席位需要联网、用 `gh` 读 issue；适用框架和映射见配置模板的 `seats.md`。 |
-| `workTypes` | `{"前端":"汇报模板等 HTML 页面"}` | HTML 页面工作的模型偏好与脚本不同，供工单选档；席位和模型由个人配置决定。 |
+| `workTypes` | `前端`、`试跑` | HTML 页面工作的模型偏好与脚本不同；试跑要和写代码、统筹的不是同一方（用户 12-30）。供工单和辅助派发选档，席位和模型由个人配置决定。 |
 | `prCheckCommand` | `["pnpm", "ci:local", "{pr}"]` | 收尾用本机 CI：在 PR 的头提交上跑验证和提交信息检查。GitHub Actions 从 2026-11-05 起能启动，2026-11-16 起 verify 通过（spec #74），它的结果作参考，关卡仍是本机 CI；Actions 的设定不动。 |
 
 其余可选项都不写，取默认值：本仓库的验证一次只要几分钟，并发不互相干扰，也不留下大的副产物。
