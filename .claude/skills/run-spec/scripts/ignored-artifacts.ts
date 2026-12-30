@@ -183,7 +183,7 @@ export const printKeptDirectory = (directory: string): void => {
   printArtifactList(leaves(directory));
 };
 
-const disposableFiles = (files: string[], patterns: string[]): Set<string> => {
+export const disposableFiles = (files: string[], patterns: string[]): Set<string> => {
   if (!files.length || !patterns.length) return new Set();
   const temporary = mkdtempSync(join(tmpdir(), "run-spec-disposable-"));
   try {

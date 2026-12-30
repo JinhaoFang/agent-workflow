@@ -108,8 +108,8 @@ export const runCommand: Command = {
   help: `${entry} run <任务说明文件|任务文字> --seat <engineering|review|spec-review|research> [--spec <S>] [--name <记录名>] [--ref <提交或分支>] [--dry-run]
 覆盖参数：--work-type <工作类型> --agent <codex|claude|pi|agy> --model <模型> --effort <强度> --permission <read-only|workspace-write|full>。
 任务文件从调用工作区读取（相对或绝对路径）；默认在当前工作区执行，不新建工作区或安装。review 列表逐份运行，失败继续其余项。
---ref 把提交或分支固定为一个提交，每份在独立的 detached 临时工作区接好只读软链接、执行 installCommand 后派发；正常、失败或中断均回收。
-临时工作区的 acceptanceRoot 下的普通文件按相对路径带回主工作区，同名另存为 .2、.3，不跟随软链接；其他临时改动不保留。
+--ref 把提交或分支固定为一个提交，每份在 <仓库目录>.worktrees/ 下独立的 detached 临时工作区接好只读软链接、执行 installCommand 后派发；正常、失败或中断均回收。判挂后在原调用目录照抄续做命令可重新派发。
+临时工作区的 acceptanceRoot 下的普通文件按相对路径带回主工作区，跳过仓库 disposableIgnored 匹配的文件并报告个数，同名另存为 .2、.3，不跟随软链接；其他临时改动不保留。
 带 --ref 的预览还列出每份临时路径、提交和安装命令；预览不建工作区、不安装。
 engineering、review、research 告知工程负责人角色并要求阅读 docs/roles/engineering.md；spec-review 不告知角色。
 记录统一写主工作区 .codex-runs；--spec 接受正整数 Issue 号，只读查询 spec 与子工单，用现有 scorecard --record 存储自动关联每份精确名。

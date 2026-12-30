@@ -43,6 +43,7 @@ fs.appendFileSync(process.env.AGY_CALLS,JSON.stringify({args,stdin,cwd:process.c
 if (args.includes('-p')) {
   if (process.env.CASE==='probe-offline') { console.error('request failed: dial tcp: connect: connection refused'); process.exitCode=1; return; }
   if (process.env.CASE==='probe-network-result') { console.log(JSON.stringify({status:'ERROR',error:'There was a network issue connecting to the server, please try again.'})); return; }
+  if (process.env.CASE==='probe-hold') { fs.writeFileSync(path.join(process.env.CODEX_DISPATCH_HOME,'probe'), JSON.stringify({pid:process.pid, cwd:process.cwd()})); setTimeout(()=>{},10000); return; }
   if (process.env.CASE==='probe-silent') { process.exitCode=1; return; }
   if (process.env.CASE==='probe-auth') { console.log(JSON.stringify({status:'ERROR',error:'authentication failed or timed out'})); process.exitCode=1; return; }
   const manifest = JSON.parse(fs.readFileSync('.agents/skills.json','utf8'));
@@ -311,6 +312,36 @@ for (const [scenario, status, diagnostic] of [
       assert.equal(f.calls().length, 1);
     }
   } finally { f.cleanup(); }
+});
+
+for (const mode of ["dispatch", "run --ref"]) test(`${mode} 中断 agy 技能检查会结束探测、删除隔离目录并登记`, { skip: process.platform === "win32" }, async () => {
+  const f = fixture();
+  const args = mode === "dispatch" ? ["dispatch", "21"] : ["run", "检查中断", "--seat", "research", "--agent", "agy", "--ref", "HEAD"];
+  const child = spawn(process.execPath, [tickets, ...args], { cwd: f.root, env: { ...f.env, CASE: "probe-hold" }, stdio: "ignore" });
+  const done = new Promise(resolve => child.once("close", resolve));
+  const marker = join(f.home, "probe");
+  let pid: number | undefined;
+  try {
+    const deadline = Date.now() + 10000;
+    while (!existsSync(marker) && child.exitCode === null && Date.now() < deadline) await setTimeout(20);
+    const probe = JSON.parse(readFileSync(marker, "utf8"));
+    pid = probe.pid;
+    child.kill("SIGTERM");
+    assert.notEqual(await done, 0);
+    const events = readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(events.at(-1).event, "interrupted");
+    assert.equal(events.at(-1).signal, "SIGTERM");
+    assert.ok(!existsSync(probe.cwd));
+    assert.equal(existsSync(join(probe.cwd, "../..")), mode === "dispatch");
+    const state = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+    assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), state.stdout);
+    assert.equal(f.calls().length, 1);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await done;
+    if (pid) try { process.kill(pid, "SIGKILL"); } catch {}
+    f.cleanup();
+  }
 });
 
 test("agy CLI 中途收到信号时判失败并收拾隔离目录", { timeout: 10000 }, async () => {

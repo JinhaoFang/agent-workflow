@@ -232,6 +232,61 @@ for (const phase of ["install", "agent"]) test(`run --ref ${phase} 收到 SIGTER
   } finally { f.cleanup(); }
 });
 
+test("run --ref 的临时目录与工单工作区同级", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const args = ["run", "检查位置", "--ref", "target", "--seat", "research"];
+    const preview = f.run([...args, "--dry-run"], s.env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(join(preview.stdout.match(/将新建临时工作区：(.+?)（/)![1], ".."), `${f.root}.worktrees`);
+    const result = f.run(args, s.env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(join(f.calls("trees.jsonl")[0].cwd, ".."), `${f.root}.worktrees`);
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 归集按仓库相对的 disposableIgnored 计数并保留反选文件", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const file = join(f.tree, "docs/agents/run-spec.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), disposableIgnored: ["/out/qa/cache/", "*.tmp", "!keep.tmp", "/out/qa/bundle/**", "!/out/qa/bundle/proof"] }));
+    writeFileSync(s.env.PROBE_WORKTREE, `const fs = require('node:fs'); fs.mkdirSync('out/qa/cache', {recursive:true});
+      fs.mkdirSync('out/qa/bundle');
+      for (const file of ['bundle/proof','bundle/drop','cache/a','cache/b','drop.tmp','keep.tmp','report']) fs.writeFileSync('out/qa/'+file, file);`);
+    const result = f.run(["run", "收回产物", "--ref", "target", "--seat", "research"], s.env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readdirSync(join(f.root, "out/qa")).sort(), ["bundle", "keep.tmp", "report"]);
+    assert.deepEqual(readdirSync(join(f.root, "out/qa/bundle")), ["proof"]);
+    assert.match(result.stdout, /disposableIgnored.*跳过 4 个/);
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 判挂后照抄命令能从原目录再次派发，保留任务与覆盖参数", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const clock = join(f.base, "clock.cjs");
+    writeFileSync(clock, `if (process.argv[1]?.endsWith('run-seat.ts')) { const later = setTimeout; global.setTimeout = (fn, ms, ...a) => later(fn, ms >= 60000 ? 300 : ms, ...a); }`);
+    const file = "审查 ' $说明.txt";
+    writeFileSync(join(f.tree, file), "从调用工作区读取任务");
+    const args = ["run", file, "--seat", "research", "--ref", "target", "--agent", "codex", "--model", "model one", "--effort", "high", "--permission", "read-only", "--name", "retry"];
+    const first = f.run(args, { ...s.env, HOLD: "agent", NODE_OPTIONS: `--require=${JSON.stringify(clock)}` });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    const retry = first.stdout.match(/续做命令（在原调用目录运行）：(.+)/)?.[1];
+    assert.ok(retry, first.stdout);
+    const result = spawnSync("sh", [], { cwd: f.tree, env: { ...f.env, ...s.env }, input: retry, encoding: "utf8", timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = f.calls("agents.jsonl");
+    assert.equal(calls.length, 2, retry);
+    assert.equal(calls[1].prompt, calls[0].prompt);
+    assert.equal(calls[1].args[calls[1].args.indexOf("-m") + 1], "model one");
+    assert.notEqual(calls[1].cwd, calls[0].cwd);
+    assert.match(result.stdout, /记录名：retry-2/);
+  } finally { f.cleanup(); }
+});
+
 test("run --ref 收回受阻仍保留验收原件，不覆盖冲突路径，不遗留工作区", () => {
   const f = fixture();
   try {

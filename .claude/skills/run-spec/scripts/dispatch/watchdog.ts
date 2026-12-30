@@ -3,7 +3,8 @@
  * PathJX-01、video-studio 事件回放（成功最长 46.49 分钟；四段超过 105 分钟）。
  * 静默后才查本组与可追溯后代。每个活进程加自身与已 wait 子进程的 CPU；僵尸也计到被回收为止。
  * 对整棵树作差，成员的时间转入父进程时不重复相加；失去原来的树根或计数回退时重新取基线。
- * 组长先退出但管道未关闭时只认仍存活的原组成员，不凭一个可能复用的组号发信号。
+ * 组长退出后仍占管道：已交付时只给短暂排空时间，然后清理并保留框架结果；没有交付仍按静默规则检查。
+ * 只认仍存活的原组成员，不凭一个可能复用的组号发信号。
  */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, readdirSync, readFileSync } from "node:fs";
@@ -103,9 +104,10 @@ const snapshot = (group: number, measure = true) => {
   return { members, leader, roots, seen, cpuMs, busy, at: performance.now() };
 };
 
-export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => void, warn: (message: string) => void) => {
+export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => void, warn: (message: string) => void, hasDelivery: () => boolean) => {
   const pid = child.pid;
-  if (!pid || process.platform === "win32") return { event() {}, stop() {}, interrupt(_signal: NodeJS.Signals, done: () => void) { child.kill(); done(); } };
+  if (!pid) return { event() {}, stop() {}, interrupt(_signal: NodeJS.Signals, done: () => void) { done(); } };
+  const grouped = process.platform !== "win32";
   let stopped = false, sampling = false, warned = false, interrupting = false;
   let rememberAfterExit: NodeJS.Immediate | undefined;
   let previous: ReturnType<typeof snapshot> | undefined, orphans: Set<string> | undefined;
@@ -123,11 +125,31 @@ export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => vo
       if (!group.leader) orphans = group.members;
     } catch (error) { warning(error); }
   };
+  let drain: NodeJS.Timeout | undefined;
+  const closePipes = () => { child.stdout.destroy(); child.stderr.destroy(); child.stdin.destroy(); };
+  const finishDelivered = () => {
+    if (stopped || leaderRunning() || !hasDelivery()) return false;
+    clearTimeout(timer);
+    drain ??= setTimeout(() => {
+      if (!grouped) {
+        warn("框架已退出并交付，子进程仍占用输出管道；当前平台不能确认进程组，仅关闭管道。");
+        closePipes();
+        return;
+      }
+      warn("框架已退出并交付，子进程仍占用输出管道；结束可确认的同组残留，按框架结果收尾。");
+      monitor.interrupt("SIGTERM", closePipes);
+    }, 100);
+    return true;
+  };
   child.once("exit", () => {
-    if (interrupting) rememberOrphans();
-    else if (!stopped) rememberAfterExit = setImmediate(rememberOrphans);
+    if (interrupting && grouped) rememberOrphans();
+    else if (!stopped) {
+      if (grouped) rememberAfterExit = setImmediate(rememberOrphans);
+      finishDelivered();
+    }
   });
   const sample = () => {
+    if (finishDelivered()) return;
     sampling = true;
     try {
       const current = snapshot(pid);
@@ -144,25 +166,25 @@ export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => vo
     } catch (error) { previous = undefined; warning(error); }
     if (stopped) {
       hung();
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.stdin.destroy();
+      closePipes();
     } else timer = setTimeout(sample, sampleMs);
   };
-  let timer = setTimeout(sample, silenceMs);
-  return {
+  let timer = grouped ? setTimeout(sample, silenceMs) : undefined;
+  const monitor = {
     event() {
-      if (stopped) return;
+      if (stopped || finishDelivered() || !timer) return;
       if (!sampling) { timer.refresh(); return; }
       clearTimeout(timer);
       sampling = false;
       previous = undefined;
       timer = setTimeout(sample, silenceMs);
     },
-    stop() { stopped = true; clearTimeout(timer); clearImmediate(rememberAfterExit); },
+    stop() { stopped = true; clearTimeout(timer); clearTimeout(drain); clearImmediate(rememberAfterExit); },
     interrupt(signal: NodeJS.Signals, done: () => void) {
       interrupting = stopped = true;
+      clearTimeout(drain);
       clearTimeout(timer);
+      if (!grouped) { child.kill(); done(); return; }
       if (rememberAfterExit) { clearImmediate(rememberAfterExit); rememberOrphans(); }
       const send = (value: NodeJS.Signals) => {
         try {
@@ -195,4 +217,5 @@ export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => vo
       }, signalGraceMs);
     },
   };
+  return monitor;
 };

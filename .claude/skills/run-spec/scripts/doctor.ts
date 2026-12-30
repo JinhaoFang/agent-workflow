@@ -375,6 +375,7 @@ const doctor = async (values: Values): Promise<void> => {
     const unavailable = new Map<string, { seats: Set<string>; readOnly: boolean }>();
     console.log(`用户席位配置：${seats.userFile}；${seats.userExists ? "已读取" : "文件不存在，使用仓库和内置默认"}`);
     if (!seats.userExists) console.log(`提示：可在 ${seats.userFile} 创建个人席位配置，按 seats 配置席位、按 agents 配置框架路径和并发；当前继续使用仓库和内置默认。`);
+    if (!Object.hasOwn(seats.workTypes, "试跑")) console.log('提示：可在 docs/agents/run-spec.json 的 workTypes 中加入 "试跑": "以使用者的身份从真实入口走目标场景"。');
     console.log(`工作类型词表：${Object.entries(seats.workTypes).map(([name, description]) => `${name}（${description}）`).join("、") || "无"}；来源：仓库`);
     for (const seat of seatNames) {
       for (const workType of ["default", ...Object.keys(seats.workTypes)]) {
@@ -619,7 +620,7 @@ export const doctorCommand: Command = {
   help: `${entry} doctor
 只读自检，逐项输出通过、不通过和修法，不改仓库、不改 GitHub。
 席位每个已配置的档（含 default、review 列表各项）一行，列出框架、模型、强度、权限；来源仅列非内置项，用参数、环境、仓库、用户层名。
-词表内未配档的席位按类型合并提示回落 default；框架路径、并发各展示一次，默认不展开席位 JSON。
+仓库 workTypes 未登记「试跑」时提示添加位置和示例，不影响通过。词表内未配档的席位按类型合并提示回落 default；框架路径、并发各展示一次，默认不展开席位 JSON。
 用户文件 $XDG_CONFIG_HOME/agent-workflow/seats.json（默认 ~/.config/agent-workflow/seats.json）不存在时提示创建路径并使用默认；格式错误退出 2。
 已移除的席位配置会指出来源和删除位置，其他子命令忽略此项。
 spec-review 必须选择提供 restrictedCommand 的适配器；不支持时退出 1 并列出当前可用框架。

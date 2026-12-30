@@ -226,6 +226,7 @@ else process.exitCode = 91;
   const env = {
     ...process.env,
     PATH: `${temporary}${delimiter}${process.env.PATH}`,
+    XDG_CONFIG_HOME: join(temporary, "xdg"),
     CODEX_DISPATCH_HOME: join(temporary, "dispatch-home"),
     CODEX_DISPATCH_TEST_AGENT: config.dispatchScript,
     TEST_CALLS: calls,

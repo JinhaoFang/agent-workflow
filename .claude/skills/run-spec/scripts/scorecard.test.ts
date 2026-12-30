@@ -147,7 +147,7 @@ else if (args[0] === 'api' && args[2] === 'GET') {
   const evidenceRoot = process.env.TICKET_57_EVIDENCE ?? process.env.TICKET_54_EVIDENCE ?? process.env.TICKET_17_EVIDENCE;
   const evidence = evidenceRoot ? join(evidenceRoot, temporary.split("/").at(-1)!) : null;
   const run = (args: string[], cwd = root) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 30000, env: { ...process.env, PATH: `${temporary}${delimiter}${process.env.PATH}`, AGY_BRAIN_DIR: join(temporary, "brain"), CODEX_HOME: codex, CODEX_DISPATCH_HOME: dispatch, SCORECARD_FIXTURE: temporary } });
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 30000, env: { ...process.env, XDG_CONFIG_HOME: join(temporary, "xdg"), PATH: `${temporary}${delimiter}${process.env.PATH}`, AGY_BRAIN_DIR: join(temporary, "brain"), CODEX_HOME: codex, CODEX_DISPATCH_HOME: dispatch, SCORECARD_FIXTURE: temporary } });
     assert.ifError(result.error);
     if (evidence) {
       mkdirSync(evidence, { recursive: true });

@@ -78,6 +78,7 @@ else process.exitCode = Number(process.env.PR_CHECK_FIXTURE_EXIT);
       env: {
         ...process.env,
         PATH: `${bin}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         PR_CHECK_FIXTURE_CALL: call,
         PR_CHECK_FIXTURE_EXIT: String(status),
         PR_CHECK_FIXTURE_SIGNAL: signal ? "1" : "0",

@@ -167,6 +167,7 @@ process.stdout.write(JSON.stringify(response.value));
       env: {
         ...process.env,
         PATH: `${temporary}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         CLEANUP_FIXTURE_ROOT: temporary,
       },
     });

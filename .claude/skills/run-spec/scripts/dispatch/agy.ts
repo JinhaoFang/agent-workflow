@@ -15,9 +15,9 @@ import type { Adapter, Detection, Event, Usage } from "./adapter.ts";
 import { limitOutput } from "./codex.ts";
 
 type Launcher = NonNullable<Detection["launcher"]>;
-const blocked = ["run-spec", "setup-run-spec"];
+export const blockedSkills = ["run-spec", "setup-run-spec"];
 const permissionPath = (path: string) => path.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "");
-const skillDeny = (root = "") => blocked.flatMap(name => [".agents", ".claude"].flatMap(directory => {
+const skillDeny = (root = "") => blockedSkills.flatMap(name => [".agents", ".claude"].flatMap(directory => {
   const path = `${directory}/skills/${name}/SKILL.md`;
   return [`read_file(${path})`, ...(root ? [`read_file(${permissionPath(`${root}/${path}`)})`] : [])];
 }));
@@ -161,11 +161,11 @@ export const agy: Adapter = {
         const file = join(source, "SKILL.md");
         if (!existsSync(file) || !statSync(file).isFile()) continue;
         const skillName = readFileSync(file, "utf8").match(/^name:\s*['"]?([a-z0-9-]+)['"]?\s*$/m)?.[1];
-        if (blocked.includes(name) || skillName && blocked.includes(skillName)) continue;
+        if (blockedSkills.includes(name) || skillName && blockedSkills.includes(skillName)) continue;
         cpSync(realpathSync(source), join(directory, ".agents/skills", name), { recursive: true, dereference: true });
         if (skillName) expected.push(skillName);
       }
-      writeFileSync(join(directory, ".agents/skills.json"), JSON.stringify({ exclude: blocked }));
+      writeFileSync(join(directory, ".agents/skills.json"), JSON.stringify({ exclude: blockedSkills }));
       const permission = [...this.permissions[settings.permission].args];
       const settingsIndex = permission.indexOf("--settings");
       const value = JSON.parse(permission[settingsIndex + 1]);
@@ -175,26 +175,13 @@ export const agy: Adapter = {
       value.permissions.deny = [...new Set([...value.permissions.deny, ...skillDeny(root)])];
       permission[settingsIndex + 1] = JSON.stringify(value);
       const args = [...launcher.args, "--add-dir", root, ...permission];
-      const probe = spawnSync(launcher.executable, [...args, "--output-format", "json", "-p", "/skills"], { cwd: directory, env, encoding: "utf8", shell: false, windowsHide: true, timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
-      let result;
-      try { result = JSON.parse(probe.stdout); } catch {}
-      if (probe.error || probe.status !== 0 || result?.status !== "SUCCESS") {
-        const diagnostic = `${probe.stderr}\n${probe.stdout}`;
-        if (/network (?:issue|is unreachable)|dial tcp|connection (?:refused|reset|timed out)|no such host|failed to connect|\b(?:ECONNREFUSED|ECONNRESET|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b|request failed:.*\bEOF\b/i.test(diagnostic)) throw new Error("agy 启动探测连不上服务，请检查网络连接后重试");
-        if (/authentication failed or timed out/i.test(diagnostic)) throw new Error("agy 启动探测身份验证失败或超时，请确认已登录；若已登录，可能连不上认证服务，请检查网络连接");
-        const reason = (probe.error as NodeJS.ErrnoException | undefined)?.code ?? probe.signal ?? `exit=${probe.status}`;
-        if (reason === "ETIMEDOUT") throw new Error("agy /skills 启动探测超时，可能连不上服务，请检查网络连接后重试");
-        throw new Error(`agy /skills 启动探测未成功（${reason}），请检查网络连接、登录状态及 CLI`);
-      }
-      const visible = result.command?.data?.skills;
-      if (!Array.isArray(visible) || visible.some((skill: Event) => typeof skill?.name !== "string" || blocked.includes(skill.name)) || expected.some(name => !visible.some((skill: Event) => skill.name === name))) throw new Error("agy 未返回保留其余技能且屏蔽 run-spec、setup-run-spec 的有效技能清单，拒绝派发");
-      writeFileSync(join(directory, "visible-skills.json"), JSON.stringify(visible.map((skill: Event) => skill.name)));
+      writeFileSync(join(directory, "probe.json"), JSON.stringify({ prefix: args.length, expected }));
       if (settings.model !== null) args.push("--model", settings.model);
       if (settings.effort !== null) args.push("--effort", settings.effort);
       args.push("--input-format", "stream-json", "--output-format", "stream-json");
       const instruction = `\n\n任务仓库根目录：${root}。当前目录仅用于技能隔离；所有仓库读取、git 命令和编辑均使用上述根目录的绝对路径。禁止读取两项流程技能的 SKILL.md 或调用 run-spec、setup-run-spec 技能。`;
       const readOnly = settings.permission === "read-only" ? "\n只读权限：只允许读取和单条白名单非破坏命令；禁止写文件、改配置、提交、派发子代理或执行会生成缓存和报告的测试。没有操作系统只读沙箱，shell、子进程和网络仍须遵守此约束。每次只能执行单条命令，优先用内置只读文件工具（如 read_file），仅白名单单条命令（如 git -C <仓库绝对路径> diff/status/show/log/merge-base/rev-parse/branch/ls-files/blame/cat-file 等）会自动批准。禁止任何组合或特殊写法：连接符与多命令（;、&、&&、||、换行、cd ... && ...）、管道（|，包括正则或参数引号内的 |）、重定向（>、>>、<、<<）、命令或变量替换（`、$、$()）及未放行选项或命令（如 git -c、git add、write_file）。无头只读模式下命令只要被拒一次就会立刻中止回合（denied_actions）并判失败，切勿合并命令或试探语法。" : "";
-      return { executable: process.execPath, args: [join(import.meta.dirname, "agy-launch.ts"), directory, launcher.executable, ...args], stdin: JSON.stringify({ event: "user", message: { content: prompt + instruction + readOnly } }) + "\n" };
+      return { cleanup: () => rmSync(directory, { recursive: true, force: true }), executable: process.execPath, args: [join(import.meta.dirname, "agy-launch.ts"), directory, launcher.executable, ...args], stdin: JSON.stringify({ event: "user", message: { content: prompt + instruction + readOnly } }) + "\n" };
     } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
   },
   isolationArgs: () => ["--settings", JSON.stringify(isolationSettings)],

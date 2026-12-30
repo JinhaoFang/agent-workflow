@@ -1389,6 +1389,7 @@ if (process.env.HOLD_DISPATCH) {
         env: {
           ...process.env,
           PATH: `${f.temporary}${delimiter}${process.env.PATH}`,
+          XDG_CONFIG_HOME: join(f.temporary, "xdg"),
           CODEX_DISPATCH_HOME: home,
           RUN_SPEC_CODEX_CONCURRENCY: undefined,
           CODEX_DISPATCH_TEST_AGENT: join(f.root, "fake-dispatch.cjs"),
@@ -1439,6 +1440,24 @@ if (process.env.HOLD_DISPATCH) {
     },
   };
 };
+
+test("独立运行排队夹具不读取调用者的个人席位文件", async () => {
+  const f = queueFixture();
+  const previous = process.env.XDG_CONFIG_HOME;
+  try {
+    const personal = join(f.temporary, "personal");
+    mkdirSync(join(personal, "agent-workflow"), { recursive: true });
+    writeFileSync(join(personal, "agent-workflow/seats.json"), "invalid");
+    process.env.XDG_CONFIG_HOME = personal;
+    const job = f.launch();
+    assert.equal(await job.done, 0, job.output.stderr);
+    assert.match(job.output.stdout, /记录名：gh-21/);
+  } finally {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previous;
+    await f.cleanup();
+  }
+});
 
 test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win32", concurrency: true }, async t => {
   await Promise.all((["dirty", "clean", "heartbeat", "busy", "short-jobs", "events", "unknown-cpu"] as const).map(scenario => t.test(scenario, async () => {

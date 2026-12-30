@@ -28,9 +28,10 @@
  * recordsRoot 可分离执行与记录目录，onRecord 在独占记录名确定后登记精确归属。
  */
 import { spawnAgent, watchAgent, commandText } from "./watchdog.ts";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { relative, resolve, join } from "node:path";
 import { createInterface } from "node:readline";
+import { setImmediate as yieldToSignals } from "node:timers/promises";
 import { dispatchHome } from "../dispatchdock.ts";
 import type { Adapter, Event, SeatSettings } from "./adapter.ts";
 import { agentNames, describeSeat, loadSeatConfiguration, resolveSeat, seatNames } from "./settings.ts";
@@ -99,14 +100,16 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
   let hung = false;
   let watch: ReturnType<typeof watchAgent> | undefined;
   let seq = 0;
+  let sawTurn = false;
   let lastSay: string | null = null;
   const errors: string[] = [];
   const rawEvents: Event[] = [];
   const emit = (event: Event, at = Date.now()) => {
-    watch?.event();
     const unified = { ...event, v: 1, seq: ++seq, at };
     appendFileSync(paths.events, `${JSON.stringify(unified)}\n`);
     if (event.kind === "say") lastSay = event.text;
+    if (event.kind === "turn") sawTurn = true;
+    watch?.event();
     if (event.kind === "error") errors.push(event.text);
     for (const line of formatProgress(unified)) progress(line, at);
   };
@@ -128,36 +131,29 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
     console.log(`exit=${exit} report=${paths.report}`);
     return exit;
   };
-  let command;
-  try {
-    if (!detection.installed) throw new Error(detection.error ?? `找不到可用的 ${adapter.label} CLI`);
-    command = adapter.command({ root, report: paths.report, prompt: details.prompt, settings, detection, env: process.env });
-  } catch (error) {
-    emit({ kind: "error", text: `启动 ${adapter.label} 失败：${(error as Error).message}` });
-    return finish(2, true);
-  }
-  return await new Promise<number>((complete) => {
+  let cleanup: (() => void) | undefined;
+  const signals = ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"] as const;
+  let interrupted = false;
+  const interrupt = (signal: NodeJS.Signals) => {
+    if (interrupted) return;
+    interrupted = true;
+    registry({ event: "interrupted", id, signal, at: Date.now() });
+    try { appendFileSync(paths.progress, `\n=== 派发脚本收到 ${signal}，被外部中断 ===\n`); }
+    catch (error) { console.error(`出错：未能写入中断进度：${(error as Error).message}`); }
+    const exit = () => { cleanup?.(); process.exit(1); };
+    if (watch) watch.interrupt(signal, exit);
+    else exit();
+  };
+  const launch = (prepared: ReturnType<Adapter["command"]>) => new Promise<number>((complete) => {
     const warn = (message: string) => {
       progress(`提示：${message}`);
       if (!interactive) console.log(`提示：${message}`);
     };
-    const signals = ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"] as const;
-    let interrupted = false;
-    const interrupt = (signal: NodeJS.Signals) => {
-      if (interrupted) return;
-      interrupted = true;
-      registry({ event: "interrupted", id, signal, at: Date.now() });
-      try { appendFileSync(paths.progress, `\n=== 派发脚本收到 ${signal}，被外部中断 ===\n`); }
-      catch (error) { console.error(`出错：未能写入中断进度：${(error as Error).message}`); }
-      if (watch) watch.interrupt(signal, () => process.exit(1));
-      else process.exit(1);
-    };
-    for (const signal of signals) process.on(signal, interrupt);
-    const child = spawnAgent(command.executable, command.args, root, warn);
+    const child = spawnAgent(prepared.executable, prepared.args, root, warn);
     watch = watchAgent(child, () => {
       hung = true;
       emit({ kind: "error", text: "派发挂住：长时间无新事件，两次采样之间整组与可追溯后代的 CPU 用量低于空闲阈值，已结束派发进程组。" });
-    }, warn);
+    }, warn, () => sawTurn || lastSay !== null || existsSync(paths.report));
     registry({ event: "spawned", id, codexPid: adapter.id === "codex" ? child.pid ?? null : undefined, agentPid: child.pid ?? null, at: Date.now() });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -174,11 +170,10 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
     let failed = false;
     child.on("error", error => { failed = true; emit({ kind: "error", text: `启动 ${adapter.label} 失败：${error.message}` }); });
     child.stdin.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") { failed = true; emit({ kind: "error", text: error.message }); } });
-    child.stdin.end(command.stdin, "utf8");
+    child.stdin.end(prepared.stdin, "utf8");
     child.on("close", code => {
       if (interrupted) return;
       watch?.stop();
-      for (const signal of signals) process.off(signal, interrupt);
       if (!hung && !failed && code !== 0) {
         const tail = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-5).join("\n");
         if (tail) emit({ kind: "error", text: tail });
@@ -188,4 +183,22 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
       complete(finish(failed ? 2 : code, failed));
     });
   });
+  for (const signal of signals) process.on(signal, interrupt);
+  try {
+    let command;
+    try {
+      if (!detection.installed) throw new Error(detection.error ?? `找不到可用的 ${adapter.label} CLI`);
+      command = adapter.command({ root, report: paths.report, prompt: details.prompt, settings, detection, env: process.env });
+      cleanup = command.cleanup;
+    } catch (error) {
+      await yieldToSignals();
+      emit({ kind: "error", text: `启动 ${adapter.label} 失败：${(error as Error).message}` });
+      return finish(2, true);
+    }
+    await yieldToSignals();
+    return await launch(command);
+  } finally {
+    for (const signal of signals) process.off(signal, interrupt);
+    cleanup?.();
+  }
 };

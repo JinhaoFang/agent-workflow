@@ -4,9 +4,10 @@
  */
 import { fork, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { commandText } from "./dispatch/watchdog.ts";
+import { disposableFiles } from "./ignored-artifacts.ts";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import type { SeatJob } from "./run-seat.ts";
 import { git, verificationEnvironment, type DispatchConfig } from "./shared.ts";
 import { connectLinks, planLinks } from "./worktree-preparation.ts";
@@ -23,9 +24,23 @@ const directory = (root: string, path: string, create: boolean) => {
   return true;
 };
 
-const copyArtifacts = (source: string, destination: string) => {
+const discardedArtifacts = (root: string, source: string, patterns: string[]) => {
+  if (!patterns.length) return new Set<string>();
+  const entries = readdirSync(source, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() || entry.isDirectory())
+    .map(entry => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/") + (entry.isDirectory() ? "/" : ""));
+  const discarded = disposableFiles(entries, patterns);
+  for (const name of entries) {
+    if (discarded.has(name)) continue;
+    for (let parent = posix.dirname(name); parent !== "."; parent = posix.dirname(parent)) discarded.delete(`${parent}/`);
+  }
+  return discarded;
+};
+
+const copyArtifacts = (root: string, source: string, destination: string, discarded: Set<string>) => {
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     const from = join(source, entry.name);
+    if (discarded.has(relative(root, from).split(sep).join("/") + (entry.isDirectory() ? "/" : ""))) continue;
     if (!entry.isDirectory() && !entry.isFile()) {
       console.log(`跳过非普通验收产物：${from}`);
       continue;
@@ -40,21 +55,21 @@ const copyArtifacts = (source: string, destination: string) => {
         if (!entry.isDirectory() || !lstatSync(target).isDirectory()) continue;
       }
       if (suffix !== 1) console.log(`同名验收产物另存：${target}`);
-      if (entry.isDirectory()) copyArtifacts(from, target);
+      if (entry.isDirectory()) copyArtifacts(root, from, target, discarded);
       break;
     }
   }
 };
 
 export const temporaryPlan = (root: string, commit: string, config: DispatchConfig) => {
-  const path = join(realpathSync(tmpdir()), `run-spec-${randomUUID()}`);
+  const path = join(`${root}.worktrees`, `run-spec-${randomUUID()}`);
   const qa = relative(root, resolve(root, config.acceptanceRoot));
   const dirs = [...config.symlinkDirectories, qa];
   if (dirs.some(d => !d || d.toLowerCase().split(sep).includes(".git") || dirs.some(other => d.startsWith(other + sep))) || new Set(dirs).size !== dirs.length)
     throw new Error("验收目录和软链接目录不能是仓库根目录、.git、相同或相互嵌套的目录");
   directory(root, join(root, qa), false);
   const links = planLinks(root, path, config.symlinkDirectories, commit, false, "指定提交");
-  return { root, commit, path, qa, links, install: config.installCommand, env: verificationEnvironment(config, root) };
+  return { root, commit, path, qa, links, disposableIgnored: config.disposableIgnored, install: config.installCommand, env: verificationEnvironment(config, root) };
 };
 
 export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job: SeatJob) => {
@@ -84,6 +99,7 @@ export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job:
   let prepared = false;
   let keepForRecovery = false;
   try {
+    mkdirSync(dirname(path), { recursive: true });
     mkdirSync(path, { mode: 0o700 });
     reserved = true;
     git(root, ["worktree", "add", "--detach", path, commit]);
@@ -97,6 +113,9 @@ export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job:
       worker = fork(new URL("./run-seat.ts", import.meta.url), [], { cwd: path, env: { ...process.env, ...env }, detached: process.platform !== "win32" });
       worker.once("error", reject);
       worker.once("close", (code, signal) => signal ? reject(new Error(`临时工作区派发被 ${signal} 中断`)) : done(code ?? 2));
+      worker.on("message", message => {
+        if ((message as { type?: string })?.type === "dispatch-hung") console.log(`续做命令（在原调用目录运行）：${commandText(process.argv)}`);
+      });
       worker.send({ job, install });
     });
     if (interrupted) throw new Error(`临时工作区派发被 ${interrupted} 中断`);
@@ -110,8 +129,9 @@ export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job:
         const destination = join(root, qa);
         try {
           directory(root, destination, true);
-          copyArtifacts(source, destination);
-          console.log(`已收回验收产物：${destination}`);
+          const discarded = discardedArtifacts(path, source, plan.disposableIgnored);
+          copyArtifacts(path, source, destination, discarded);
+          console.log(`已收回验收产物：${destination}；按 disposableIgnored 跳过 ${[...discarded].filter(name => !name.endsWith("/")).length} 个文件`);
         } catch (error) {
           keepForRecovery = true;
           console.error(`出错：收回验收产物失败；正在从 ${source} 保留原件`);

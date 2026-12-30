@@ -49,6 +49,11 @@ else {
   if (process.env.CASE === 'failed') console.log(JSON.stringify({type:'turn.failed',error:{message:'模型拒绝任务'}}));
   if (process.env.CASE === 'nonzero') { console.error('agent stderr failure'); process.exitCode = 7; }
   fs.writeFileSync(args[args.indexOf('-o') + 1], ${JSON.stringify(sample.report)});
+  if (process.env.CASE === 'finished-pipe' || process.env.CASE === 'failed-pipe') {
+    const sub = require('node:child_process').spawn(process.execPath, [\"-e\", \"setTimeout(()=>require('node:fs').writeFileSync('pipe-ended', 'timeout'), 5000)\"], {stdio:'inherit'});
+    fs.writeFileSync('pipe-owner', String(sub.pid)); sub.unref();
+    if (process.env.CASE === 'failed-pipe') process.exitCode = 7;
+  }
   if (process.env.CASE === 'no-model') return;
   fs.mkdirSync(path.join(process.env.CODEX_HOME, 'sessions'), {recursive:true});
   fs.writeFileSync(path.join(process.env.CODEX_HOME,'sessions','rollout-sample-thread.jsonl'), JSON.stringify({type:'session_meta',payload:{id:'sample-thread',cwd:process.cwd()}})+'\\n'+JSON.stringify({type:'turn_context',payload:{model:'actual-model',effort:'high'}})+'\\n');
@@ -237,6 +242,25 @@ test("built-in CLI forwards model/effort/permission arguments and records actual
       assert.equal(f.summary().actualEffort, "high");
     } finally { f.cleanup(); }
   }
+});
+
+for (const scenario of ["finished-pipe", "failed-pipe"]) test(`框架已交付而子进程仍占输出管道：${scenario}`, { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const result = f.run(scenario);
+    const code = scenario === "finished-pipe" ? 0 : 7;
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    assert.match(result.stdout, /提示：.*子进程/);
+    const summary = f.summary();
+    assert.equal(summary.processExit, code);
+    assert.equal(summary.success, code === 0);
+    assert.equal(summary.failureReason, undefined);
+    assert.equal(readFileSync(join(f.root, ".codex-runs/sample.md"), "utf8"), sample.report);
+    assert.equal(existsSync(join(f.root, "pipe-ended")), false, "不能等到后台进程自行退出");
+    const pid = readFileSync(join(f.root, "pipe-owner"), "utf8");
+    const state = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
+    assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), state.stdout);
+  } finally { f.cleanup(); }
 });
 
 test("built-in CLI records missing actual model as unknown and startup failures as runtime exit 2", () => {

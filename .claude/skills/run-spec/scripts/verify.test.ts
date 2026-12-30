@@ -75,6 +75,7 @@ process.exitCode = Number(process.env.VERIFY_FIXTURE_EXIT);
       timeout: 30000,
       env: {
         ...process.env,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         VERIFY_FIXTURE_CALL: call,
         VERIFY_FIXTURE_EXIT: String(status),
         VERIFY_FIXTURE_LARGE: large ? "1" : "0",

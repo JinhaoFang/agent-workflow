@@ -10,7 +10,8 @@ import { installWorktree } from "./worktree-preparation.ts";
 
 export type SeatJob = { args: string[]; recordsRoot: string; manifest: string; index: number; spec?: number; tickets: number[] };
 
-export const runSeat = (job: SeatJob, cwd: string) => dispatchTask(job.args, cwd, {
+export const runSeat = (job: SeatJob, cwd: string, onHung?: () => void) => dispatchTask(job.args, cwd, {
+  onHung,
   recordsRoot: job.recordsRoot,
   onRecord(name) {
     const batch = JSON.parse(readFileSync(job.manifest, "utf8"));
@@ -25,7 +26,7 @@ if (import.meta.main && process.channel) {
     try {
       installWorktree(process.cwd(), install, process.env, "临时工作区安装命令失败");
       console.log("安装命令已完成");
-      process.exitCode = await runSeat(job, process.cwd());
+      process.exitCode = await runSeat(job, process.cwd(), () => process.send!({ type: "dispatch-hung" }));
     } catch (error) { reportError(error); }
   });
 }

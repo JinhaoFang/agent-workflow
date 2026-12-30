@@ -179,6 +179,7 @@ process.stdout.write(JSON.stringify(response.value));
       env: {
         ...process.env,
         PATH: `${temporary}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         LAND_FIXTURE_ROOT: temporary,
         LAND_VERIFY_EXIT: String(exit),
         LAND_INSTALL_EXIT: String(installExit),
@@ -329,6 +330,7 @@ else { fs.readFileSync(0, "utf8"); console.log(JSON.stringify({type:"turn.comple
       env: {
         ...process.env,
         PATH: `${f.temporary}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(f.temporary, "xdg"),
         CODEX_DISPATCH_HOME: join(f.temporary, "dispatch-home"),
         CODEX_DISPATCH_TEST_AGENT: script,
         RUN_SPEC_CODEX_CONCURRENCY: undefined,

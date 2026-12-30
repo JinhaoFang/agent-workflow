@@ -20,12 +20,13 @@ Claude 使用 stream-json；只读为 plan 加 Read/Glob/Grep/Bash/Skill，可�
 Claude 权限模式没有操作系统沙箱；无人值守的权限提示自动拒绝，关闭 MCP、会话持久化、hooks 和自动记忆。
 Claude 用 skillOverrides 按名称关闭两项项目技能；实际模型取响应，用量取最终 result，实际强度未知时记 null。
 静默派发的挂住判定、进程组与较低 CPU 优先级见 dispatch/README.md「挂住和优先级」；挂住时退出 1 并提示续做命令。
+框架退出且已交付时，短暂排空输出后结束仍占用管道的同组子进程，不记为挂住。
 记录：.progress.log、.log、.events.jsonl、.md 及新增同名 .json（成败、用量、实际模型/强度）。
 pi 使用 --mode json，模型写提供商/模型；effort 传 --thinking，实际降档另记。
 pi 会话位于 .codex-runs/<记录名>.pi-sessions/；完整消息取 message_end，缺 agent_settled 判失败。
 pi 按 RPC 清单显式排除两项技能，关闭扩展和 MCP；只读保留 bash 以运行 git diff，靠任务约束且无系统沙箱。
 agy 使用 --input-format stream-json 从 stdin 读 NDJSON 用户消息，--output-format stream-json 输出事件；模型与强度传 --model/--effort。
-agy 在当前检出内用短命 skills.json 排除两项技能，并用零配额 /skills 验证，保留其余技能且不改共享 .agents。
+agy 在当前检出内用短命 skills.json 排除两项技能，并在派发进程组内用零配额 /skills 验证其余技能仍可见；中断时登记 interrupted、回收本次隔离目录，不改共享 .agents。
 agy 三档均拒绝两项技能在 .agents/skills、.claude/skills 的相对及仓库根路径读取，Deny > Ask > Allow，拒绝读取也拒绝同路径写入；Windows 规则路径去盘符并转正斜杠。
 agy 只读拒绝直接写工具、MCP 和浏览器执行，用跨平台 command(regex:...) 放行所列 git（支持 -C <路径> 等安全前置选项，拒绝 -c）、gh 只读子命令及读取工具并提示拒批形态与单次拒批中止风险；正则不校验全部参数，没有操作系统只读沙箱，不使用 --mode plan。
 agy 无头可写档为 --mode accept-edits，显式允许仓库根 read_file/write_file 和 command(*) 以运行测试、静态检查与 git add/commit，拒绝 MCP 和浏览器执行。
