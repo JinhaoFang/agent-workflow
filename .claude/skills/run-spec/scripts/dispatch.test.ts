@@ -490,6 +490,7 @@ test("layered dispatch prompts restrict development to related tests/static chec
         f.git(["commit", "-m", "fixture layered dispatch"]);
         const result = f.run(["--dry-run"]);
         assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.ok(result.stdout.includes(`改了带规则或分支的代码：测试写完后跑一次 \`node '${join(f.root, ".claude/skills/run-spec/scripts/tickets.ts")}' probe-tests -- <相关测试命令…>\`，它随机改坏几处你改过的代码，看测试发现不发现。没发现的逐条想：以后有人这样改坏了，用的人会碰到什么？说得出来的补测试，说不出来的不补，汇报里写一句。`));
         if (configured) {
           assert.ok(result.stdout.includes(JSON.stringify(staticCheckCommand)));
           assert.match(result.stdout, /只跑和改动相关的测试/);

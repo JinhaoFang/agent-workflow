@@ -24,6 +24,7 @@ import { reviewCommand } from "./review.ts";
 import { reviewSpecCommand } from "./review-spec.ts";
 import { slotsCommand } from "./slots.ts";
 import { runCommand } from "./run.ts";
+import { probeTestsCommand } from "./probe-tests.ts";
 import { reportCheckCommand } from "./report-check.ts";
 import { reportError, runCommands, type Command } from "./shared.ts";
 
@@ -43,6 +44,7 @@ const commands: Record<string, Command> = {
   review: reviewCommand,
   "review-spec": reviewSpecCommand,
   run: runCommand,
+  "probe-tests": probeTestsCommand,
   "report-check": reportCheckCommand,
 };
 

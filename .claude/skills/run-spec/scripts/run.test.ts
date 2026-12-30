@@ -324,6 +324,13 @@ for (const seat of ["engineering", "review", "research", "spec-review"]) {
       const hasRole = ["engineering", "review", "research"].includes(seat);
       if (!hasRole) rmSync(join(f.tree, "docs/roles/engineering.md"));
       const args = ["run", "只读核对角色传递", "--seat", seat, "--name", `role-${seat}`];
+      if (seat === "research") {
+        const config = join(f.tree, "docs/agents/run-spec.json");
+        writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), workTypes: { 试跑: "走真实场景" } }));
+        const trial = f.run([...args, "--work-type", "试跑", "--dry-run"]);
+        assert.equal(trial.status, 0, trial.stderr);
+        assert.doesNotMatch(trial.stdout, /probe-tests/);
+      }
       const preview = f.run([...args, "--dry-run"]);
       assert.equal(preview.status, 0, preview.stderr);
       assert.ok(!existsSync(join(f.root, ".codex-runs")));
@@ -334,6 +341,7 @@ for (const seat of ["engineering", "review", "research", "spec-review"]) {
       const progress = readFileSync(join(f.root, `.codex-runs/role-${seat}.progress.log`), "utf8").split("\n")[0];
       const registry = readFileSync(join(f.env.CODEX_DISPATCH_HOME, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
       const start = registry.find(row => row.event === "start");
+      assert.equal(call.prompt.includes("probe-tests"), seat === "engineering");
       assert.equal(start.role, hasRole ? "工程负责人" : null);
       if (hasRole) {
         assert.match(preview.stdout, /角色：工程负责人/);

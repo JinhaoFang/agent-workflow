@@ -64,6 +64,7 @@ export type Command = {
     values: Values,
     numbers: number[],
     args: string[],
+    passthrough?: string[],
   ) => void | Promise<void>;
 };
 
@@ -588,7 +589,7 @@ export const runCommands = (
     throw usageError("缺少必需参数或有多余位置参数。", definition.help);
   }
   return definition.textPositionals
-    ? definition.execute(values, [], positionals)
+    ? definition.execute(values, [], positionals, args)
     : definition.execute(values, positionals.map(issueNumber), args);
 };
 

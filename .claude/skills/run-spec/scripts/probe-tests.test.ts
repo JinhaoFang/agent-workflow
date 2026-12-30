@@ -1,0 +1,145 @@
+/** 临时仓库驱动 probe-tests，检查抽样范围、测试命令、信号、互斥和跨进程恢复。 */
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+const cli = [join(import.meta.dirname, "tickets.ts"), "probe-tests"];
+const original = "# 未提交 🐈\r\nx = 2 + 1\r\n";
+function fixture(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), "probe tests-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  git("init", "-q", "-b", "spec/85-example");
+  const write = (file: string, text: string) => writeFileSync(join(cwd, file), text);
+  const read = (file = "rules.py") => readFileSync(join(cwd, file), "utf8");
+  write("rules.py", "x = 0\n");
+  git("add", "rules.py");
+  git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "base");
+  git("checkout", "-qb", "ticket/103");
+  write("rules.py", original);
+  const run = (...args: string[]) => spawnSync(process.execPath, [...cli, ...args], { cwd, encoding: "utf8", timeout: 15000 });
+  const command = ["--", process.execPath, "test.cjs", "--help", "two words"];
+  write("test.cjs", `const fs = require('fs');
+if(process.argv[2] !== '--help' || process.argv[3] !== 'two words') process.exit(2);
+fs.appendFileSync('seen', JSON.stringify(fs.readFileSync('rules.py','utf8'))+'\\n');`);
+  return { cwd, git, write, read, run, command };
+}
+
+test("基线失败只跑一次，参数错误不启动，帮助交代就地修改风险", t => {
+  const f = fixture(t);
+  const help = f.run("--help");
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Python.*TypeScript.*JavaScript/);
+  assert.match(help.stdout, /就地改文件.*其他测试或开发服务/);
+  for (const args of [["rules.py"], ["rules.py:3-1", ...f.command], ["--seed", "1.5", ...f.command], ["--count", "0", ...f.command]])
+    assert.equal(f.run(...args).status, 2);
+  f.write("test.cjs", f.read("test.cjs") + "process.exit(1);");
+  const result = f.run("rules.py", ...f.command);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /出错：原始测试未通过/);
+  assert.equal(f.read("seen"), JSON.stringify(original) + "\n");
+  assert.equal(f.read(), original);
+});
+
+test("分叉点含已提交和未提交改动，排除测试，逐处运行并恢复；--base 只选后续行", t => {
+  const f = fixture(t);
+  f.git("add", "rules.py");
+  f.git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "ticket");
+  const text = original + "y = 4 * 2\r\n";
+  f.write("rules.py", text);
+  f.write("test_example.py", "assert 3 > 2");
+  f.write("rules.test.ts", "if (x) x++");
+  const result = f.run("--seed", "-1", ...f.command);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /准备改 2 处.*秒/);
+  assert.match(result.stdout, /rules.py:2:7 .*x = 2 \+ 1\n  "\+" → "-"/);
+  assert.match(result.stdout, /rules.py:3:7 .*y = 4 \* 2/);
+  const [first, ...changed] = f.read("seen").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(first, text);
+  assert.deepEqual(changed.sort(), [text.replace("+", "-"), text.replace("*", "/")].sort());
+  assert.equal(f.read(), text);
+  assert.match(f.run("--base", "HEAD", ...f.command).stdout, /准备改 1 处/);
+  f.write("fresh.py", "answer = 4 - 1\n");
+  const fresh = f.run("--base", "HEAD", ...f.command);
+  assert.match(fresh.stdout, /准备改 2 处/);
+  assert.match(fresh.stdout, /fresh.py:1:12/);
+  assert.match(f.run("rules.py:1-1", ...f.command).stdout, /没有可改/);
+  assert.equal(existsSync(join(f.cwd, ".codex-runs")), false);
+});
+
+test("目标仓库的 TS 解析 TSX、JS 和 TS，混合 Python，按 seed 重现；测试发现不影响退出码", t => {
+  const f = fixture(t);
+  const modules = dirname(dirname(createRequire(import.meta.url).resolve("typescript/package.json")));
+  symlinkSync(modules, join(f.cwd, "node_modules"), "dir");
+  f.write("view.tsx", "const view = x >= 2 && y ? <b>+</b> : null;\n");
+  f.write("code.js", "if (x === y) x = 2 / 1;\nconst included = x in obj;\n");
+  f.write("rules.ts", "const n: number = 1 - 2;\n");
+  f.write("rules.py", "if '🐈' == x and y < 2:\n    z = 2 + 3\n");
+  const files = ["view.tsx", "code.js", "rules.ts", "rules.py:1-1"];
+  const result = f.run(...files, ...f.command);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /准备改 11 处/);
+  assert.match(result.stdout, /"and" → "or"/);
+  assert.match(result.stdout, /"&&" → "\|\|"/);
+  assert.match(result.stdout, /"x === y" → "false"/);
+  assert.match(result.stdout, /"==" → "!="/);
+  assert.doesNotMatch(result.stdout, /"\+" →|"not in"/);
+  const sample = () => f.run(...files, "--count", "3", "--seed", "103", ...f.command).stdout.split("测试没发现的改动：")[1];
+  const one = sample();
+  assert.match(one, /^3 处/);
+  assert.equal(sample(), one);
+  f.write("rules.py", original);
+  const caught = f.run("rules.py", "--", "python3", "-c", "import rules; assert rules.x == 3");
+  assert.equal(caught.status, 0, caught.stderr);
+  assert.match(caught.stdout, /没发现的改动：0 处/);
+});
+
+const hang = `const fs = require('fs');
+if (fs.readFileSync('rules.py','utf8').includes('2 - 1')) {
+  fs.writeFileSync('ready', String(process.pid));
+  setTimeout(() => {}, 10000);
+}`;
+
+test("卡住算发现并还原", t => {
+  const f = fixture(t);
+  f.write("test.cjs", hang);
+  const result = f.run("rules.py", ...f.command);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /超时.*发现/);
+  assert.match(result.stdout, /没发现的改动：0 处/);
+  assert.equal(f.read(), original);
+});
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"] as const) {
+  test(`${signal}：运行时互斥，中断还原或重跑先恢复`, async t => {
+    const f = fixture(t);
+    f.write("test.cjs", hang);
+    const args = ["rules.py", ...f.command];
+    const child = spawn(process.execPath, [...cli, ...args], { cwd: f.cwd });
+    const exit = once(child, "exit");
+    let output = "";
+    child.stdout.on("data", chunk => output += chunk);
+    for (let i = 0; i < 250 && !existsSync(join(f.cwd, "ready")); i++) await delay(20);
+    assert.match(output, /手动还原/);
+    assert.equal(f.read(), original.replace("+", "-"));
+    const other = f.run(...args);
+    assert.equal(other.status, 1);
+    assert.match(other.stderr, /已经有 probe-tests/);
+    child.kill(signal);
+    await exit;
+    if (signal === "SIGKILL") {
+      process.kill(Number(f.read("ready")), "SIGKILL");
+      assert.notEqual(f.read(), original);
+      const again = f.run("rules.py:1-1", "--", "python3", "-c", "import rules; assert rules.x == 3");
+      assert.equal(again.status, 0, again.stderr);
+      assert.match(again.stdout, /上次运行中断，已还原/);
+    }
+    assert.equal(f.read(), original);
+  });
+}
