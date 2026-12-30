@@ -61,7 +61,7 @@ const run = async (values: Values, _numbers: number[], args: string[]): Promise<
   const dryRun = Boolean(values["dry-run"] || process.env.CODEX_DRY_RUN);
   if (spec !== undefined) registerRecordBindings(root, spec, tickets, names, true);
   for (const setting of settings) adapterFor(setting.agent);
-  const workspaceNote = config ? `只在当前临时工作区执行；勿改主工作区或其他 worktree。指向主工作区的软链接只读：${config.symlinkDirectories.join("、") || "无"}。需要保留的验收产物放在当前工作区的 ${config.acceptanceRoot} 下。` : "";
+  const workspaceNote = config ? `只在当前临时工作区执行；勿改主工作区或其他 worktree。指向主工作区的软链接只读：${config.symlinkDirectories.join("、") || "无"}。要交回的证据（命令、输出、截图、复现脚本）放在当前工作区的 ${config.acceptanceRoot} 下，会全部带回主工作区；源码副本、依赖和构建产物放在别处。` : "";
   const prompt = [task, workspaceNote, Object.keys(overrides).length ? `本次派发参数覆盖：${JSON.stringify(overrides)}` : "", settings.some(setting => setting.permission === "read-only") ? "本次任务只读：不改文件、不提交、不写 GitHub，可以读 issue 和 PR。" : ""].filter(Boolean).join("\n\n");
   const directory = join(root, ".codex-runs");
   let manifest = "";
