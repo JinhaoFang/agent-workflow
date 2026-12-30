@@ -7,6 +7,7 @@
  * 固定输入、预期/实际 JSON、手算过程和测试命令记录的验收目录。
  * TICKET_12_EVIDENCE 保存真实 CLI 的启动故障、失败调用和帮助文字证据。
  * TICKET_17_EVIDENCE、TICKET_57_EVIDENCE 可保存全部 CLI 输出及关联台账，供叶节点和辅助归属验收。
+ * SCORECARD_POST_EVIDENCE 保存超长合成评分表的完整 JSON 和 --post --dry-run 评论预览。
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -133,6 +134,7 @@ else if (args[0] === 'api' && args[2] === 'GET') {
  else process.exit(91);
 } else if (args[0] === 'api' && ['POST','PATCH'].includes(args[2])) {
  const body = JSON.parse(fs.readFileSync(args[args.indexOf('--input')+1], 'utf8')).body;
+ if (Buffer.byteLength(body) > 262144) { console.error('Body is too long'); process.exit(94); }
  if (args[2] === 'POST') comments.push({id: 101, body});
  else { const comment = comments.find(c => String(c.id) === args[3].split('/').at(-1)); if (!comment) process.exit(92); comment.body = body; }
  fs.writeFileSync(file, JSON.stringify(comments));
@@ -530,6 +532,128 @@ test("wrapped patch、长元数据、未知类别和启动故障按实际记录�
     assert.equal(card.time.queue.value, null);
     assert.match(card.time.queue.reason, /缺少实际验证开始时间/);
     assert.equal(card.verification.value.fullCount, 1);
+  } finally { f.cleanup(); }
+});
+
+const fencedJson = (body: string) => {
+  const match = /^```json\n([\s\S]*?)\n```$/m.exec(body);
+  assert.ok(match, "评论缺少 JSON");
+  return match[1];
+};
+
+test("--post 按整条评论的 UTF-8 字节数选择版本：中文和表情恰好装满时发原文，多一个字节才精简", () => {
+  const f = fixture();
+  try {
+    const preview = f.run(["scorecard", "2", "--post", "--dry-run"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    const body = preview.stderr.slice(preview.stderr.indexOf("<!-- run-spec-scorecard:v3 -->")).trimEnd();
+    const room = 262144 - Buffer.byteLength(body);
+    const padding = "中😀".repeat(Math.floor(room / 7)) + "x".repeat(room % 7);
+    const pad = (text: string) => f.lines(join(f.records, "verification.jsonl"), f.ledger.map((row, i) => i === 1 ? { ...row, branch: row.branch + text } : row));
+    pad(padding);
+    const full = f.run(["scorecard", "2", "--post"]);
+    assert.equal(full.status, 0, full.stderr);
+    const [first] = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.equal(Buffer.byteLength(first.body), 262144);
+    assert.equal(fencedJson(first.body), full.stdout.trimEnd());
+    pad(padding + "x");
+    const over = f.run(["scorecard", "2", "--post"]);
+    assert.equal(over.status, 0, over.stderr);
+    assert.match(over.stderr, /未指定 --out.*未保存/);
+    const comments = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].id, first.id);
+    assert.match(comments[0].body, /精简版/);
+    assert.match(comments[0].body, /未指定 --out.*未保存/);
+    const original = JSON.parse(over.stdout);
+    assert.equal(original.verification.value.runs[1].branch, f.ledger[1].branch + padding + "x");
+    assert.equal(JSON.parse(fencedJson(comments[0].body)).verification.value.runs, undefined);
+  } finally { f.cleanup(); }
+});
+
+test("--post 超长样本：预览与文件保留完整数据，精简评论可更新并通过 cleanup", () => {
+  const f = fixture();
+  try {
+    f.lines(join(f.records, "verification.jsonl"), [...f.ledger, ...Array.from({ length: 1400 }, () => f.ledger[0])]);
+    const args = ["scorecard", "2", "--post", "--session", f.claude, "--record", "qa-aux", "--out", "full-scorecard.json"];
+    const preview = f.run([...args, "--dry-run"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stderr, /新建 spec #2/);
+    assert.deepEqual(JSON.parse(readFileSync(f.comments, "utf8")), []);
+    const out = join(f.root, "full-scorecard.json");
+    assert.equal(existsSync(out), false);
+    assert.ok(Buffer.byteLength(preview.stdout) > 500000);
+    const evidence = process.env.SCORECARD_POST_EVIDENCE;
+    if (evidence) {
+      f.write(join(evidence, "full-scorecard.json"), preview.stdout);
+      f.write(join(evidence, "comment-preview.md"), preview.stderr);
+    }
+    assert.equal(JSON.parse(fencedJson(preview.stderr)).collectedAt, JSON.parse(preview.stdout).collectedAt);
+    const post = f.run(args);
+    assert.equal(post.status, 0, post.stderr);
+    assert.equal(post.stdout, "");
+    const full = JSON.parse(readFileSync(out, "utf8"));
+    const [first] = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.match(first.body, /^<!-- run-spec-scorecard:v3 -->/);
+    assert.match(first.body, /精简版/);
+    assert.match(first.body, /full-scorecard\.json/);
+    const compact = JSON.parse(fencedJson(first.body));
+    assert.deepEqual(compact.recordBindings, ["qa-aux"]);
+    const { runs, ...verificationTotals } = full.verification.value;
+    assert.deepEqual(compact.verification.value, verificationTotals);
+    assert.equal(runs.length, 1402);
+    assert.equal(full.omitted, undefined);
+    assert.ok(full.dispatches.value.length > 0);
+    assert.ok(full.cockpit.seats.length > 0);
+    for (const key of ["version", "spec", "cutoffAt", "collectedAt", "recordBindings", "merges", "failures"]) assert.deepEqual(compact[key], full[key]);
+    for (const key of ["totals", "tickets", "activeMinutes", "wallSpanMinutes"]) {
+      const { anomalies, ...metric } = full.cockpit[key];
+      assert.deepEqual(compact.cockpit[key], metric);
+    }
+    for (const path of compact.omitted as string[]) {
+      const parts = path.split(".");
+      const key = parts.pop()!;
+      const parent = parts.reduce((obj, name) => obj[name], full);
+      assert.ok(Object.hasOwn(parent, key), path);
+      delete parent[key];
+    }
+    const { omitted, ...kept } = compact;
+    assert.deepEqual(kept, full);
+    const again = f.run(args);
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stderr, /已更新/);
+    const comments = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].id, first.id);
+    const cleanup = f.run(["cleanup", "2", "--dry-run"]);
+    assert.equal(cleanup.status, 0, cleanup.stderr);
+    assert.match(cleanup.stdout, /评分表检查通过/);
+  } finally { f.cleanup(); }
+});
+
+test("--post 精简版不截断记录关联：必要时去掉缩进，仍装不下则保留原评论", () => {
+  const f = fixture();
+  try {
+    rmSync(join(f.records, "verification.jsonl"));
+    const bindings = Array.from({ length: 1100 }, (_, i) => ({ name: `aux-${i}`.padEnd(248, "x"), spec: 2, registeredAt: at(10) }));
+    const bind = (count: number) => f.write(join(f.records, "scorecard-records.json"), JSON.stringify({ version: 1, records: bindings.slice(0, count) }));
+    const args = ["scorecard", "2", "--post", "--out", "full.json"];
+    bind(1024);
+    const first = f.run(args);
+    assert.equal(first.status, 0, first.stderr);
+    const saved = readFileSync(f.comments, "utf8");
+    const json = fencedJson(JSON.parse(saved)[0].body);
+    assert.equal(json.includes("\n"), false);
+    const compact = JSON.parse(json);
+    assert.equal(compact.recordBindings.length, 1024);
+    assert.equal(compact.verification.value, null);
+    assert.ok(compact.verification.reason);
+    bind(1100);
+    const refused = f.run(args);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.match(refused.stderr, /仍超过.*未发布/);
+    assert.equal(readFileSync(f.comments, "utf8"), saved);
+    assert.equal(JSON.parse(readFileSync(join(f.root, "full.json"), "utf8")).recordBindings.length, 1100);
   } finally { f.cleanup(); }
 });
 

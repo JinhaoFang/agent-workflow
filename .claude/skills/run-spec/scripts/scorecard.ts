@@ -6,6 +6,7 @@
  * 补充活跃时段 spans，并在顶层 cockpit 预计算全局与各角色（框架 · 模型 · 思考强度，cockpit.seats
  * 含合并有序区间 spans）的三项 Token、工具轮数、耗时、工作时间（重叠只算一次）activeMinutes、
  * 日历跨度 wallSpanMinutes 与全局/角色工单一次通过及返工统计 tickets。
+ * GitHub REST 评论的 UTF-8 字节边界（不同于 422 文案的字符数）见实测：https://github.com/andrewpucci/dependency-update-advisor/issues/381#issuecomment-7083984132 。
  * 数据口径和兼容约定完整写在 --help。Claude 用户输入排除压缩摘要，优先认 origin.kind，并关联 AskUserQuestion 问答。
  */
 import { attribution, codexSessionMetrics, firstWrite, mainSessions, sessionPath, sessionSettings, type SessionOptions } from "./scorecard-sessions.ts";
@@ -766,6 +767,42 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     missing };
 };
 
+const commentByteLimit = 262_144;
+
+const compactCard = (card: ReturnType<typeof collect>) => {
+  const omitted: string[] = [];
+  const omit = <T extends object, K extends keyof T & string>(source: T, prefix: string, ...keys: K[]): Omit<T, K> => {
+    const kept = { ...source };
+    for (const key of keys) {
+      delete kept[key];
+      omitted.push(prefix + key);
+    }
+    return kept;
+  };
+  const { verification, cockpit } = card;
+  return {
+    ...omit(card, "", "mainSessions", "subagents", "subagentAnomalies", "dispatchLanes", "dispatches", "time", "overhead", "usage", "missing"),
+    verification: { ...verification, value: verification.value && omit(verification.value, "verification.value.", "runs") },
+    cockpit: Object.fromEntries(Object.entries(omit(cockpit, "cockpit.", "seats")).map(([name, metric]) =>
+      [name, omit(metric, `cockpit.${name}.`, "anomalies")])),
+    omitted,
+  };
+};
+
+const scorecardComment = (card: ReturnType<typeof collect>, json: string, out?: string) => {
+  const render = (data: string, note = "") => `${marker}\n<details>\n<summary>spec #${card.spec} 过程评分表${note ? "，精简版" : ""}（截点：${card.cutoffAt ?? "未记录"}）</summary>\n\n${note ? `${note}\n\n` : ""}\x60\x60\x60json\n${data}\n\x60\x60\x60\n</details>`;
+  const full = render(json.trimEnd());
+  if (Buffer.byteLength(full) <= commentByteLimit) return { body: full, notice: "" };
+  const notice = out ? `完整数据的本机 --out 路径：${JSON.stringify(out)}。` : "未指定 --out，完整数据仅输出到标准输出，未保存到文件。";
+  const note = `完整评论超过 GitHub 单条评论上限，省略字段见 omitted。${notice}`;
+  const compact = compactCard(card);
+  for (const indent of [2, 0]) {
+    const body = render(JSON.stringify(compact, null, indent), note);
+    if (Buffer.byteLength(body) <= commentByteLimit) return { body, notice };
+  }
+  throw new CheckFailure(`精简版保留汇总和全部记录关联后仍超过 GitHub 单条评论上限，未发布。${notice}`);
+};
+
 const scorecard = (values: Values, numbers: number[]): void => {
   const spec = numbers[0];
   const api = github(true);
@@ -790,7 +827,7 @@ const scorecard = (values: Values, numbers: number[]): void => {
   const endpoint = api.endpoint;
   const existing = comments(endpoint(spec)).filter((comment) => marked(comment.body));
   if (existing.length > 1) throw new CheckFailure("spec 上有多条评分表评论，请设计负责人先合并重复评论。");
-  const body = `${marker}\n<details>\n<summary>spec #${spec} 过程评分表（截点：${card.cutoffAt ?? "未记录"}）</summary>\n\n\x60\x60\x60json\n${json.trimEnd()}\n\x60\x60\x60\n</details>`;
+  const { body, notice } = scorecardComment(card, json, values.out as string | undefined);
   if (values["dry-run"]) {
     console.error(`评分表评论预览：${existing.length ? "更新" : "新建"} spec #${spec}；不写 GitHub。\n${body}`);
     return;
@@ -805,7 +842,7 @@ const scorecard = (values: Values, numbers: number[]): void => {
       const found = comments(issue).find((comment) => comment.body === body);
       return found ? JSON.stringify(found) : undefined;
     });
-    console.error(`已${existing.length ? "更新" : "发布"} spec #${spec} 评分表评论。`);
+    console.error(`已${existing.length ? "更新" : "发布"} spec #${spec} 评分表评论${notice ? "（精简版）" : ""}。${notice}`);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 };
 
@@ -815,7 +852,8 @@ export const scorecardCommand: Command = {
   execute: scorecard,
   help: `${entry} scorecard <spec> [--record <精确记录名>…] [--session <主会话.jsonl>…] [--out <文件>] [--post] [--dry-run]
 采集过程数据 JSON；默认标准输出，--out 写 UTF-8 文件，--session 可重复（包括写 spec 的会话）。
---post 以稳定标记发布折叠评论，重跑更新原评论；--dry-run 仍采集和显示 JSON，但不写文件或评论。
+--post 以稳定标记发布折叠评论，重跑更新原评论。整条评论超过 ${commentByteLimit.toLocaleString("en-US")} 个 UTF-8 字节时只发精简版：保留总数、工单统计、验证合计和记录关联，omitted 列出省略字段。精简后仍超限则退出 1，不改评论。--out 始终保存完整数据；不传则仅输出到标准输出。
+--dry-run 显示完整 JSON 和请求发布的评论预览，不写文件或评论。
 --record 可重复，只接受不含路径、扩展名或通配符的精确派发名；正常调用持久登记到主工作区
 .codex-runs/scorecard-records.json，重复登记幂等，跨 spec 或规范归属冲突拒绝；重跑和 cleanup 自动读取。
 --dry-run 仅预览关联，不持久登记；缺失记录保留占位和 missing，不搜索任意外部目录。
