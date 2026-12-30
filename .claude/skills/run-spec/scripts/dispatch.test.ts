@@ -23,6 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { getPriority, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -329,6 +330,26 @@ process.stdout.write(JSON.stringify(response.value));
     },
   };
 };
+
+test("dispatch 登记派发它的 Codex 会话，node:test 内不探测本机进展服务", async () => {
+  const f = fixture();
+  let probes = 0;
+  const listener = createServer(socket => { probes++; socket.destroy(); });
+  try {
+    await new Promise<void>(ok => listener.listen(0, "127.0.0.1", ok));
+    const address = listener.address();
+    assert.ok(address && typeof address !== "string");
+    const result = f.run([], { env: { CODEX_THREAD_ID: "parent-thread", RUN_SPEC_PROGRESS_PORT: String(address.port) } });
+    assert.equal(result.status, 0, result.stderr);
+    const rows = readFileSync(join(f.temporary, "dispatch-home/runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(rows.find(r => r.event === "start").dispatcher, { host: "codex", session: "parent-thread" });
+    await new Promise(ok => setTimeout(ok, 30));
+    assert.equal(probes, 0);
+  } finally {
+    await new Promise<void>(ok => listener.close(() => ok()));
+    f.cleanup();
+  }
+});
 
 test("dispatch 未配置 codexSandbox 时接受仓库或用户工程权限，缺少时指出配置位置并退出 2", () => {
   const f = fixture();

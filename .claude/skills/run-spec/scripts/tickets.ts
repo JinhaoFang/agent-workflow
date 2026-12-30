@@ -9,6 +9,7 @@
  * Shared parsing and diagnostics dispatch commands locally so
  * copying this skill needs no repository helpers or dependencies.
  */
+import { progressCommand } from "./progress/server.ts";
 import { cleanupCommand } from "./cleanup.ts";
 import { scorecardCommand } from "./scorecard.ts";
 import { landCommand } from "./land.ts";
@@ -27,6 +28,7 @@ import { reportCheckCommand } from "./report-check.ts";
 import { reportError, runCommands, type Command } from "./shared.ts";
 
 const commands: Record<string, Command> = {
+  progress: progressCommand,
   doctor: doctorCommand,
   scorecard: scorecardCommand,
   cleanup: cleanupCommand,

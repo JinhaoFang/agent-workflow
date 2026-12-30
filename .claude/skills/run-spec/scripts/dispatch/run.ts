@@ -95,7 +95,7 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
     title: details.title, role: details.role?.name ?? null, pid: process.pid, started,
     progress: paths.progress, report: paths.report, raw: paths.raw, ...metadata,
     tier: settings.tier, sandbox: adapter.permissions[settings.permission].args.at(-1), agentVersion: detection.version, events: paths.events,
-    dispatcher: { host: parsed.opts.host ?? (process.env.CLAUDECODE === "1" ? "claude-code" : "unknown"), session: process.env.CLAUDE_CODE_SESSION_ID ?? null },
+    dispatcher: process.env.CODEX_THREAD_ID ? { host: "codex", session: process.env.CODEX_THREAD_ID } : { host: parsed.opts.host ?? (process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDECODE === "1" ? "claude-code" : "unknown"), session: process.env.CLAUDE_CODE_SESSION_ID ?? null },
   });
   let hung = false;
   let watch: ReturnType<typeof watchAgent> | undefined;
