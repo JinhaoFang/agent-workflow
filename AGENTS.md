@@ -54,6 +54,7 @@
 | 位置 | 放什么 | 归属 |
 |---|---|---|
 | `.claude/skills/run-spec/`、`.claude/skills/setup-run-spec/` | 两个技能：说明文字、模板、脚本和测试。本仓库执行 spec 时用的就是这里的开发中版本 | 说明文字和模板归设计，脚本和测试归工程 |
+| `.claude/skills/ui-design/`、`.claude/skills/verification/` | 可选技能：界面设计的判断、验证入口 | 设计 |
 | `docs/research/` | 观察记录（`run-spec-migration.md`）、规则判定标准、调研 | 设计 |
 | `docs/reports/` | 各 spec 和各版本的汇报 | 设计 |
 | `AGENTS.md`、`README.md`、`docs/roles/`、`docs/agents/`、`docs/roadmap.md` | 本仓库的规则、配置和路线图 | 设计 |
