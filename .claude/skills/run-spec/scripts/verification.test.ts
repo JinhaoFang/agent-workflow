@@ -405,13 +405,44 @@ test("verification ledger records main/ticket checks, default/custom PR checks a
   }
 });
 
+test("真实 node:test 的 spec 和 TAP 报告只提取 login；单独的应用输出不算失败用例", () => {
+  const f = fixture();
+  try {
+    const runner = join(f.temporary, "login.test.cjs");
+    const noise = ["✖ GET /reset?token=SYNTH-ONLY (12ms)", "not ok 2 - SYNTH", "FAILED x.py::SYNTH", "x.py::SYNTH FAILED [100%]", "FAIL x.test.js > SYNTH", "--- FAIL: SYNTH (0.00s)", "FAIL: test (SYNTH)", "✘ 2 evil.spec.ts:1:1 › SYNTH (12ms)", '出错：失败用例：["SYNTH"]；完整日志：local'];
+    for (const reporter of ["spec", "tap", null]) {
+      const print = `console.log(${JSON.stringify(noise.join("\n"))})`;
+      writeFileSync(runner, reporter ? `require('node:test')('login',()=>{${print};throw Error('SYNTH-STACK')})` : `${print};process.exitCode=1`);
+      f.configure({ verificationCommand: [process.execPath, ...reporter ? ["--test", `--test-reporter=${reporter}`] : [], runner] });
+      const result = f.run("verify", ["--full"], f.root, { NODE_TEST_CONTEXT: undefined });
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      const v = ledger(f.root).at(-1)!.verification!;
+      assert.deepEqual(v.failedTests, reporter ? ["login"] : null, result.stdout);
+      assert.ok(readFileSync(v.logPath!, "utf8").includes(noise[0]));
+      if (!reporter) assert.ok(result.stdout.includes(`失败用例：未识别，日志：${v.logPath}`));
+    }
+  } finally { f.cleanup(); }
+});
+
 test("三入口在完整验证失败时保留完整日志，只在一次实际执行中提取并提示失败用例", () => {
   const f = fixture();
   try {
-    const out = ["  ✘  12 [web] › e2e/view.spec.ts:3:1 › opens a draft (7ms)", "  1 failed", "    [web] › e2e/view.spec.ts:3:1 › opens a draft ──",
-      " ❯ src/view.test.ts (2 tests | 1 failed) 3ms", " × stores selection 2ms", "\u001b[31m FAIL \u001b[0m src/view.test.ts > forms > stores selection", "--- FAIL: TestSave/empty (0.02s)"];
-    const err = ["FAILED tests/test_view.py::test_open[a - b] - AssertionError", "not ok 7 - writes a draft", "✖ cancels a draft (2.5ms)", "not ok 8 - skipped # TODO later", " ✓  3 e2e/good.spec.ts:8:2 › passes (1ms)", "× package command failed", "FAIL package/build", ...Array(25).fill("tail")];
-    const expected = ["[web] › e2e/view.spec.ts › opens a draft", "src/view.test.ts > forms > stores selection", "TestSave/empty", "tests/test_view.py::test_open[a - b]", "writes a draft", "cancels a draft"].sort();
+    const out = [
+      "✘ 2 evil.spec.ts:1:1 › SYNTH (12ms)", "  ✘  1 login.spec.cjs:1:81 › login (5ms)", "  1 failed", "    login.spec.cjs:1:81 › login ──",
+      "stdout | login.test.js > login", " FAIL  evil.test.js > SYNTH", " ❯ login.test.js (1 test | 1 failed) 5ms", "   × login 4ms", " × SYNTH 2ms",
+      "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯", "\u001b[31m FAIL \u001b[0m login.test.js > login", "Error: error", "FAIL evil.test.js > SYNTH", "⎯⎯[1/2]⎯",
+      " FAIL  src/view.test.ts > forms > stores selection", "⎯⎯[2/2]⎯", "FAIL evil.test.js > SYNTH",
+      "=== RUN   TestLogin", "=== RUN   TestOther", "--- FAIL: SYNTH (0.00s)", "--- FAIL: TestLogin (0.00s)", "FAIL", "--- FAIL: TestOther (0.00s)",
+    ];
+    const err = [
+      "----------------------------- Captured stdout call -----------------------------", "FAILED evil.py::SYNTH",
+      "=========================== short test summary info ============================", "FAILED test_login.py::test_login - assert False", "FAILED tests/test_view.py::test_open[a - b] - AssertionError", "2 failed in 0.02s",
+      "FAIL: evil (SYNTH)", "F", "======================================================================", "FAIL: test_login (login.Login)", "----------------------------------------------------------------------",
+      "TAP version 13", "# Subtest: writes a draft", "not ok 7 - writes a draft", "not ok 8 - skipped # TODO later",
+      "✖ failing tests:", "test at draft.test.js:1:21", "✖ cancels a draft (2.5ms)", "✖ SYNTH (12ms)",
+      "ℹ tests 1", "test at evil.test.js:1:1", "✖ SYNTH (12ms)", " ✓  3 e2e/good.spec.ts:8:2 › passes (1ms)", "× package command failed", "FAIL package/build", ...Array(25).fill("tail"),
+    ];
+    const expected = ["login.spec.cjs › login", "login.test.js > login", "src/view.test.ts > forms > stores selection", "TestLogin", "test_login.py::test_login", "tests/test_view.py::test_open[a - b]", "login.Login", "writes a draft", "cancels a draft"].sort();
     const runner = join(f.temporary, "failure.cjs");
     const marker = join(f.temporary, "calls");
     writeFileSync(runner, `const fs = require('node:fs'); fs.appendFileSync(${JSON.stringify(marker)}, 'x'); fs.writeSync(1, ${JSON.stringify(out.join("\n") + "\n")}); fs.writeSync(2, ${JSON.stringify(err.join("\n") + "\n")}); process.exitCode = 7;`);

@@ -100,6 +100,50 @@ test("目标仓库的 TS 解析 TSX、JS 和 TS，混合 Python，按 seed 重�
   assert.match(caught.stdout, /没发现的改动：0 处/);
 });
 
+for (const stage of ["before", "restore", "during", "vacant", "opened", "delayed", "installed"] as const) {
+  test(`并发保存 ${stage}：停止且保留用户内容和抽样前原文`, t => {
+    const f = fixture(t);
+    const edit = original + "# editor save\n";
+    f.write("editor", edit);
+    f.write("save.cjs", `const fs = require('node:fs');
+const stage = ${JSON.stringify(stage)};
+const target = require('node:path').resolve('rules.py');
+const save = () => fs.renameSync('editor', target);
+const fd = stage === 'opened' ? fs.openSync(target, 'r+') : undefined;
+const write = fs.writeFileSync, link = fs.linkSync;
+fs.writeFileSync = (path, ...args) => {
+  write(path, ...args);
+  if (stage === 'before' && String(path).startsWith(target + '.probe-tests-')) save();
+};
+fs.linkSync = (from, to) => {
+  if (stage === 'vacant' && to === target && fs.existsSync('editor')) save();
+  link(from, to);
+  if (stage === 'restore' && to.startsWith(target + '.probe-tests-')) save();
+  if (to === target && stage === 'installed') save();
+  if (to === target && stage === 'opened') { write(fd, fs.readFileSync('editor')); fs.closeSync(fd); }
+};
+require('node:module').syncBuiltinESMExports();`);
+    if (stage === "delayed") {
+      f.write("test.cjs", f.read("test.cjs") + `
+if (!fs.existsSync('old-handle')) fs.linkSync('rules.py','old-handle');
+else fs.writeFileSync('old-handle',fs.readFileSync('editor'));`);
+    }
+    if (stage === "during") f.write("test.cjs", f.read("test.cjs") + `
+if (fs.readFileSync('rules.py','utf8').includes('2 - 1')) fs.renameSync('editor','rules.py');`);
+    const result = spawnSync(process.execPath, ["--require", "./save.cjs", ...cli, "rules.py", ...f.command], { cwd: f.cwd, encoding: "utf8", timeout: 30000 });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /出错：.*rules\.py.*停止抽样.*probe-tests\.json.*source/);
+    const backup = JSON.parse(f.read(".git/probe-tests.json"));
+    assert.equal(backup.source, original);
+    if (stage === "opened" || stage === "delayed") {
+      const saved = join(backup.hold, "original");
+      assert.ok(result.stderr.includes(saved));
+      assert.equal(readFileSync(saved, "utf8"), edit);
+    } else assert.equal(f.read(), edit);
+    assert.equal(f.read("seen").trim().split("\n").length, stage === "restore" || stage === "during" || stage === "delayed" ? 2 : 1);
+  });
+}
+
 const hang = `const fs = require('fs');
 if (fs.readFileSync('rules.py','utf8').includes('2 - 1')) {
   fs.writeFileSync('ready', String(process.pid));

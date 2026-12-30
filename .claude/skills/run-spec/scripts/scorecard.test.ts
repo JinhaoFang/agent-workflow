@@ -234,7 +234,7 @@ test("失败用例按同一对象后来完整通过时的产品代码归类，�
   try {
     const runner = join(f.temporary, "checker.cjs");
     const flag = join(f.temporary, "failure");
-    f.write(runner, `const fs = require('node:fs'); if (fs.existsSync(${JSON.stringify(flag)})) { console.log('not ok 1 - saves a draft'); process.exitCode = 7; }`);
+    f.write(runner, `const fs = require('node:fs'); if (fs.existsSync(${JSON.stringify(flag)})) { console.log('TAP version 13\\n# Subtest: saves a draft\\nnot ok 1 - saves a draft'); process.exitCode = 7; }`);
     f.write(join(f.root, "docs/agents/run-spec.json"), JSON.stringify({ ...f.config, verificationCommand: [process.execPath, runner] }));
     const commit = (file: string) => { f.git(["add", file]); f.git(["commit", "-m", "fixture update", "--", file]); };
     commit("docs/agents/run-spec.json");

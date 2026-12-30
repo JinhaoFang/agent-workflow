@@ -1,6 +1,6 @@
 /**
- * 只认测试报告里的失败标记，不从调用栈、包名或预算错误猜用例名。逐行去色，
- * 去掉报告序号、源行号和耗时；同一轮执行的详情和摘要只记一次。
+ * 失败名称会随评分表公开，只从有框架上下文的报告段取名；不采信单行标记、调用栈或嵌套命令打印的 JSON。
+ * 逐行去色，保留有限的报告状态；同一轮执行的重复失败只记一次。
  * 完整验证的代码凭据只取干净工作区，使用 Git 树中非测试路径的模式、对象及文件名，
  * 不依赖收尾时工单分支、worktree 或旧提交是否仍然存在。
  */
@@ -12,54 +12,69 @@ import { git } from "./shared.ts";
 
 export const failedTestNames = (lines: Iterable<string>): string[] => {
   const names = new Set<string>();
-  const vitestDetails = new Map<string, Set<string>>();
-  const vitestSummaries = new Set<string>();
-  let vitestFile: string | undefined;
-  let playwrightSummary = false;
+  const goRuns = new Set<string>();
+  let previous = "";
+  let nodeFailures = false;
+  let tapReport = false;
+  let pytest = false;
+  let playwright = 0;
+  let vitest = 0;
+  let vitestHeader = false;
   for (const raw of lines) for (const part of raw.split("\r")) {
     const line = stripVTControlCharacters(part).trim();
     if (!line) continue;
-    const file = /^[❯✓]\s+(.+?\.[cm]?[jt]sx?)\s+\(\d+ tests?\b/.exec(line);
-    if (file) { vitestFile = file[1]; continue; }
-    const detail = /^×\s+(.+?)\s+\d+(?:\.\d+)?\s*ms$/.exec(line);
-    if (vitestFile && detail) {
-      const titles = vitestDetails.get(vitestFile) ?? new Set<string>();
-      titles.add(detail[1]);
-      vitestDetails.set(vitestFile, titles);
-      continue;
+    const before = previous;
+    previous = line;
+
+    if (line === "✖ failing tests:") nodeFailures = true;
+    if (line.startsWith("ℹ tests ")) nodeFailures = false;
+    if (nodeFailures && /^test at .+:\d+:\d+$/.test(before)) {
+      const failure = /^✖\s+(.+?)\s+\([\d.]+ms\)$/.exec(line);
+      if (failure) names.add(failure[1]);
     }
-    const summary = /^FAIL\s+(.+?\.[cm]?[jt]sx?)\s+>\s+(.+)$/.exec(line);
-    if (summary) {
-      vitestSummaries.add(summary[1]);
-      names.add(`${summary[1]} > ${summary[2]}`);
-      continue;
+    if (/^TAP version \d+$/.test(line)) tapReport = true;
+    if (/^1\.\.\d+$/.test(line)) tapReport = false;
+    const tap = /^not ok \d+ - (.+)$/.exec(line)?.[1];
+    if (tapReport && tap && before === `# Subtest: ${tap}` && !/\s+#\s*(?:TODO|SKIP)\b/i.test(tap)) names.add(tap);
+
+    if (pytest) {
+      const summary = /^(?:FAILED|ERROR)\s+(\S+?\.py::[^\s\[]+(?:\[.*?\])?)(?:\s+-\s+.*)?$/.exec(line);
+      if (summary) names.add(summary[1]);
+      else pytest = false;
     }
-    if (/^\d+ failed$/.test(line)) { playwrightSummary = true; continue; }
-    const marked = /^(?:(?:\.*\s*[✘×x]\s+\d+|\d+\))\s+)(.+)$/.exec(line);
-    const candidate = (marked?.[1] ?? (playwrightSummary ? line : ""))
-      .match(/^((?:\[[^\]]+\] › )?[^✓✘›]+?\.[cm]?[jt]sx?):\d+:\d+( › .+)$/);
-    if (candidate) {
-      names.add((candidate[1] + candidate[2]).replace(/\s+─+$/, "").replace(/\s+\([\d.]+(?:ms|s|m)\)$/, "").replace(/\s+\(retry #\d+\)$/, "").trimEnd());
-      continue;
+    if (/^=+ short test summary info =+$/.test(line)) pytest = true;
+    if (/^={10,}$/.test(before)) {
+      const unit = /^(?:FAIL|ERROR):\s+\w+\s+\(([\w.]+)\)$/.exec(line);
+      if (unit) names.add(unit[1]);
     }
-    playwrightSummary = false;
-    const nested = /^出错：(验证失败（退出码 \d+，)?失败用例：(\[.*\])(?:，日志：|；完整日志：)/.exec(line);
-    if (nested) {
-      try {
-        const listed: unknown = JSON.parse(nested[2]);
-        if (Array.isArray(listed)) for (const n of listed) if (typeof n === "string" && n.trim()) names.add(n);
-      } catch { continue; }
+
+    if (playwright) {
+      const summary = /^((?:\[[^\]]+\] › )?[^✓✘›]+?\.[cm]?[jt]sx?):\d+:\d+( › .+)$/.exec(line);
+      if (summary) {
+        names.add((summary[1] + summary[2]).replace(/\s+─+$/, "").trimEnd());
+        playwright--;
+      } else playwright = 0;
     }
-    const name = /^(?:FAILED|ERROR)\s+(.+?\.py::[^\s\[]+(?:\[.*?\])?)(?:\s+-\s+.*)?$/.exec(line)?.[1]
-      ?? /^(.+?\.py::.+?)\s+(?:FAILED|ERROR)(?:\s+\[\s*\d+%\])?$/.exec(line)?.[1]
-      ?? /^--- FAIL:\s+(\S+)\s+\([\d.]+s\)$/.exec(line)?.[1]
-      ?? /^not ok \d+\s+-\s+(.+)$/.exec(line)?.[1]?.replace(/\s+# (?:time|duration_ms)=.*$/, "")
-      ?? /^✖\s+(.+?)\s+\([\d.]+ms\)$/.exec(line)?.[1]
-      ?? /^(?:FAIL|ERROR):\s+\w+\s+\(([\w.]+)\)$/.exec(line)?.[1];
-    if (name && !/\s+#\s*(?:TODO|SKIP)\b/i.test(name)) names.add(name);
-  }
-  for (const [file, titles] of vitestDetails) if (!vitestSummaries.has(file)) {
-    for (const title of titles) names.add(`${file} > ${title}`);
+    const count = /^(\d+) failed$/.exec(line);
+    if (count) playwright = Number(count[1]);
+
+    const section = /^⎯+ Failed Tests (\d+) ⎯+$/.exec(line);
+    if (section) vitest = Number(section[1]);
+    if (vitest && vitestHeader) {
+      const summary = /^FAIL\s+(.+?\.[cm]?[jt]sx?)\s+>\s+(.+)$/.exec(line);
+      if (summary) {
+        names.add(`${summary[1]} > ${summary[2]}`);
+        vitest--;
+      }
+      vitestHeader = !!summary;
+    } else vitestHeader = false;
+    if (section || /^⎯+\[\d+\/\d+\]⎯+$/.test(line)) vitestHeader = true;
+
+    const run = /^=== RUN\s+(\S+)$/.exec(line);
+    if (run) goRuns.add(run[1]);
+    const go = /^--- FAIL:\s+(\S+)\s+\([\d.]+s\)$/.exec(line);
+    if (go && goRuns.delete(go[1])) names.add(go[1]);
+    if (/^(?:FAIL|PASS)$/.test(line)) goRuns.clear();
   }
   return [...names];
 };

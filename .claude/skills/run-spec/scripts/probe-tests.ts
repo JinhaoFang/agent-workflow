@@ -1,8 +1,8 @@
-/** probe-tests：在当前工作区逐处替换并运行相关测试。工作区独立互斥，先记原文再原子替换；异常退出后重跑可恢复。 */
+/** probe-tests：在当前工作区逐处替换并运行相关测试。工作区独立互斥，先记原文，移开现场文件核对后只向空位链接；异常退出后重跑可恢复。 */
 import { spawn } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { commandText } from "./dispatch/watchdog.ts";
 import { mutated, sample, type Change } from "./probe-sample.ts";
 import { CheckFailure, entry, git, type Command } from "./shared.ts";
@@ -30,7 +30,7 @@ export function checkProbeState(worktree: string) {
   const running = pid && isRunning(pid) ? `${worktree} 正在运行 probe-tests（PID ${pid}），请先等待结束或中断以自动还原。` : "";
   if (existsSync(backup)) {
     const file = JSON.parse(readFileSync(backup, "utf8")).path;
-    throw new CheckFailure(`${running}probe-tests 尚未还原 ${file}；若中断后仍有备份，请在该工作区重跑 probe-tests 自动还原，或将 ${backup} 的 source 写回该文件并核对无误后移走备份。若已误提交，请提交修复后再合并。`);
+    throw new CheckFailure(`${running}probe-tests 尚未还原 ${file}；若中断后仍有备份，请在该工作区重跑 probe-tests 自动还原；若提示并发修改，请核对现场文件与 ${backup} 的 source，保留所需内容后再移走备份。若已误提交，请提交修复后再合并。`);
   }
   if (running) throw new CheckFailure(`${running}锁目录：${path}`);
 }
@@ -59,20 +59,64 @@ function lock(dir: string) {
   };
 }
 
-const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-function replace(path: string, text: string) {
+const hash = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+
+type Backup = { path: string; source: string; digest: string; hold?: string };
+
+function conflict(path: string, backup: string, saved?: string) {
+  return new Error(`${path} 已被另外修改，停止抽样。请核对现场文件 ${path}${saved ? ` 和移开的版本 ${saved}` : ""}，原文在 ${backup} 的 source，勿直接覆盖。`);
+}
+
+function putBack(saved: string, path: string, backup: string) {
+  try { linkSync(saved, path); }
+  catch { throw conflict(path, backup, saved); }
+  unlinkSync(saved);
+}
+
+function replace(backup: string, path: string, saved: string, expected: string, text: string, original?: string) {
   const temp = `${path}.probe-tests-${process.pid}`;
-  writeFileSync(temp, text, { flag: "wx", mode: statSync(path).mode });
-  renameSync(temp, path);
+  if (original && existsSync(original)) linkSync(original, temp);
+  else writeFileSync(temp, text, { flag: "wx", mode: lstatSync(path).mode });
+  try {
+    renameSync(path, saved);
+    try {
+      if (!lstatSync(saved).isFile() || hash(readFileSync(saved)) !== expected) throw conflict(path, backup);
+      linkSync(temp, path);
+    } catch (error) {
+      putBack(saved, path, backup);
+      throw error;
+    }
+    if (hash(readFileSync(saved)) !== expected) throw conflict(path, backup, saved);
+    if (original) unlinkSync(saved);
+    if (hash(readFileSync(path)) !== hash(text)) throw conflict(path, backup);
+  } finally { unlinkSync(temp); }
 }
 
 function restore(backup: string) {
-  const { path, source, digest } = JSON.parse(readFileSync(backup, "utf8"));
-  const current = readFileSync(path, "utf8");
-  if (current !== source) {
-    if (hash(current) !== digest) throw new Error(`${path} 已被另外修改，为防覆盖请手动核对 ${backup} 的 source 原文`);
-    replace(path, source);
+  const { path, source, digest, hold }: Backup = JSON.parse(readFileSync(backup, "utf8"));
+  const saved = hold && join(hold, "previous");
+  if (saved && existsSync(saved)) {
+    if (!existsSync(path)) putBack(saved, path, backup);
+    else {
+      const previous = hash(readFileSync(saved));
+      if (previous !== digest && previous !== hash(source)) throw conflict(path, backup, saved);
+      unlinkSync(saved);
+    }
   }
+  const original = hold && join(hold, "original");
+  if (original && existsSync(original)) {
+    if (!existsSync(path)) putBack(original, path, backup);
+    else if (hash(readFileSync(original)) !== hash(source)) throw conflict(path, backup, original);
+  }
+  const current = hash(readFileSync(path));
+  if (current !== hash(source)) {
+    if (current !== digest) throw conflict(path, backup);
+    const dir = hold ?? mkdtempSync(`${path}.hold-`);
+    replace(backup, path, join(dir, "previous"), digest, source, join(dir, "original"));
+    if (!hold) rmdirSync(dir);
+  }
+  if (original && existsSync(original)) unlinkSync(original);
+  if (hold && existsSync(hold)) rmdirSync(hold);
   unlinkSync(backup);
   return path;
 }
@@ -125,17 +169,18 @@ async function probe(root: string, backup: string, candidates: Change[], command
     if (automatic) console.log(`原始测试耗时 ${(duration / 1000).toFixed(2)} 秒，按总用时约 3 分钟估算（3–20 处），计划抽样 ${limit} 处${changes.length < limit ? `，仅有 ${changes.length} 处可改` : ""}。`);
     console.log(`准备改 ${changes.length} 处，预计约 ${Math.ceil(duration * changes.length / 1000)} 秒（--seed ${seed}）。`);
     if (!changes.length) { console.log("选定范围没有可改的位置。"); return; }
-    console.log(`强杀后重跑会自动还原；手动还原：将 ${backup} 中的 source 原文写回 path 指向的文件。`);
+    console.log(`强杀后重跑会自动还原；手动还原前请核对 ${backup} 中的 source 原文和 path 指向的现场文件，勿覆盖新改动。`);
     const missed: Change[] = [];
+    const backupDir = dirname(backup);
     for (const item of changes) {
       const path = join(root, item.file);
       const source = item.source;
-      if (!readFileSync(path).equals(Buffer.from(source))) throw new Error(`源文件已变化，停止抽样：${path}`);
       const text = mutated(item);
-      writeFileSync(`${backup}.tmp`, JSON.stringify({ path, source, digest: hash(text) }), { mode: 0o600 });
+      const hold = mkdtempSync(`${lstatSync(path).dev === lstatSync(backupDir).dev ? backup : path}.hold-`);
+      writeFileSync(`${backup}.tmp`, JSON.stringify({ path, source, digest: hash(text), hold }), { mode: 0o600 });
       renameSync(`${backup}.tmp`, backup);
+      replace(backup, path, join(hold, "original"), hash(source), text);
       try {
-        replace(path, text);
         if (await run(Math.max(2000, duration * 3))) missed.push(item);
       } finally {
         restore(backup);
@@ -159,7 +204,7 @@ export const probeTestsCommand: Command = {
 默认按原始测试耗时估算，目标总用时约 3 分钟，抽样 3–20 处；--count 指定处数，可改位置不足时取全部。
 省略源文件时取相对集成分支分叉点或 --base 改过的非测试行。
 先跑原始测试，再逐处就地改文件并还原。运行时别在同一个工作区同时跑其他测试或开发服务。
-强杀后重跑自动恢复；也可从工作区 git 目录 probe-tests.json 的 source 手动还原到 path。
+强杀后重跑自动恢复；发现并发修改时停止，手动还原前请核对现场文件和工作区 git 目录 probe-tests.json 的 source 原文。
 测试超时（原始耗时三倍，至少两秒）算发现；退出 0 不代表测试充分。`,
   options: { count: { type: "string" }, seed: { type: "string" }, base: { type: "string" } },
   positionals: 0, optionalPositionals: Infinity, textPositionals: true, passthrough: true,
