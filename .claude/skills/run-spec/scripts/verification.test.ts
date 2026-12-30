@@ -70,7 +70,7 @@ type LedgerEntry = {
   caller: string;
   exitCode: number;
   stopReason: { step: string; message: string } | null;
-  verification: { startedAt: string; finishedAt: string; exitCode: number } | null;
+  verification: { startedAt: string; finishedAt: string; exitCode: number; failedTests?: string[] | null; logPath?: string } | null;
 };
 const ledger = (root: string): LedgerEntry[] => {
   const file = join(root, ".codex-runs/verification.jsonl");
@@ -403,6 +403,35 @@ test("verification ledger records main/ticket checks, default/custom PR checks a
   } finally {
     f.cleanup();
   }
+});
+
+test("三入口在完整验证失败时保留完整日志，只在一次实际执行中提取并提示失败用例", () => {
+  const f = fixture();
+  try {
+    const out = ["  ✘  12 [web] › e2e/view.spec.ts:3:1 › opens a draft (7ms)", "  1 failed", "    [web] › e2e/view.spec.ts:3:1 › opens a draft ──",
+      " ❯ src/view.test.ts (2 tests | 1 failed) 3ms", " × stores selection 2ms", "\u001b[31m FAIL \u001b[0m src/view.test.ts > forms > stores selection", "--- FAIL: TestSave/empty (0.02s)"];
+    const err = ["FAILED tests/test_view.py::test_open[a - b] - AssertionError", "not ok 7 - writes a draft", "✖ cancels a draft (2.5ms)", "not ok 8 - skipped # TODO later", " ✓  3 e2e/good.spec.ts:8:2 › passes (1ms)", "× package command failed", "FAIL package/build", ...Array(25).fill("tail")];
+    const expected = ["[web] › e2e/view.spec.ts › opens a draft", "src/view.test.ts > forms > stores selection", "TestSave/empty", "tests/test_view.py::test_open[a - b]", "writes a draft", "cancels a draft"].sort();
+    const runner = join(f.temporary, "failure.cjs");
+    const marker = join(f.temporary, "calls");
+    writeFileSync(runner, `const fs = require('node:fs'); fs.appendFileSync(${JSON.stringify(marker)}, 'x'); fs.writeSync(1, ${JSON.stringify(out.join("\n") + "\n")}); fs.writeSync(2, ${JSON.stringify(err.join("\n") + "\n")}); process.exitCode = 7;`);
+    f.configure({ verificationCommand: [process.execPath, runner], prCheckCommand: [process.execPath, runner], exclusiveVerification: true });
+    f.commitConfig(); f.addWorktree(); f.remote();
+    for (const [command, status] of [["verify", 7], ["land", 1], ["pr-check", 7]] as const) {
+      const result = f.run(command, ["21"]);
+      assert.equal(result.status, status, result.stderr);
+      const v = ledger(f.root).at(-1)!.verification!;
+      assert.deepEqual(v.failedTests?.sort(), expected);
+      assert.equal(v.exitCode, 7);
+      assert.ok(v.logPath?.startsWith(join(f.root, ".codex-runs/")));
+      const screen = result.stdout + result.stderr;
+      assert.ok(screen.includes(v.logPath!));
+      for (const name of expected) assert.ok(screen.includes(name));
+      const log = readFileSync(v.logPath!, "utf8");
+      for (const line of [...out, ...err]) assert.ok(log.includes(line));
+    }
+    assert.equal(readFileSync(marker, "utf8"), "xxx");
+  } finally { f.cleanup(); }
 });
 
 test("verification ledger uses null for detached main and unavailable PR heads without changing check statuses", () => {

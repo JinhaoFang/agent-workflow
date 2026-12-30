@@ -13,13 +13,9 @@
  */
 import {
   appendFileSync,
-  closeSync,
   createReadStream,
   existsSync,
-  mkdirSync,
-  openSync,
 } from "node:fs";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   CheckFailure,
@@ -64,11 +60,7 @@ const verify = async (values: Values, numbers: number[]): Promise<void> => {
         ticket: ticket !== undefined,
       });
       printVerificationLayer(config, selected);
-      const directory = join(root, ".codex-runs");
-      const log = join(
-        directory,
-        `verify-${ticket ?? "main"}-${Date.now()}-${process.pid}.log`,
-      );
+      const log = attempt.logPath;
       if (values["dry-run"]) {
         console.log(
           `验证命令（${cwd}）：${JSON.stringify(selected.command)}`,
@@ -77,25 +69,14 @@ const verify = async (values: Values, numbers: number[]): Promise<void> => {
         return;
       }
       attempt.layer = selected.layer;
-      mkdirSync(directory, { recursive: true });
-      const descriptor = openSync(log, "wx");
       const [program, ...args] = selected.command;
-      let result: Awaited<ReturnType<typeof attempt.run>>;
-      try {
-        result = await attempt.run(
-          checkout,
-          selected.layer === "full" && config.exclusiveVerification,
-          program,
-          args,
-          {
-            cwd,
-            env: { ...process.env, ...verificationEnvironment(config, root) },
-            stdio: ["inherit", descriptor, descriptor],
-          },
-        );
-      } finally {
-        closeSync(descriptor);
-      }
+      const result = await attempt.run(
+        checkout,
+        selected.layer === "full" && config.exclusiveVerification,
+        program,
+        args,
+        { cwd, env: { ...process.env, ...verificationEnvironment(config, root) } },
+      );
       if (result.error || result.signal)
         appendFileSync(
           log,
@@ -115,7 +96,7 @@ const verify = async (values: Values, numbers: number[]): Promise<void> => {
       for (const line of tail) console.log(line);
       const status = result.status ?? 2;
       console.log(
-        `${status === 0 ? "验证通过" : "出错：验证失败"}（退出码 ${status}，日志：${log}）`,
+        `${status === 0 ? "验证通过" : "出错：验证失败"}（退出码 ${status}，${attempt.failureHint ? attempt.failureHint + "，" : ""}日志：${log}）`,
       );
       process.exitCode = status;
     },
@@ -145,7 +126,7 @@ Windows 不支持进程组，保持按持锁进程及启动时间回收，无法
 子进程继承 RUN_SPEC_VERIFICATION_LOCK 标记；嵌套 verify、land、自定义 pr-check 核对当前锁属主后复用，
 过期或其他锁的标记仍照常排队。
 完整标准输出和错误输出合并写入主工作区 .codex-runs/verify-<工单号或 main>-<时间>-<进程号>.log，
-每次生成独立日志；屏幕只打印末尾 ${tailLines} 行和一行结论（通过或失败、退出码、日志绝对路径）。
+每次生成独立日志；屏幕只打印末尾 ${tailLines} 行和一行结论（通过或失败、退出码、完整验证失败的用例名或未识别、日志绝对路径）。
 退出码与验证命令一致；程序无法启动或被信号中断时以 2 退出。
 工单 worktree 未登记或路径不存在时说明路径并以 1 退出。
 cleanup <spec> 清理本 spec 子工单的验证日志，保留 main 和其他工单的日志。

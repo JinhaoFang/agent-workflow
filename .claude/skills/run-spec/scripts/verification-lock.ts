@@ -18,8 +18,9 @@
  * the acquiring worker; bypassed/inherited locks have zero wait minutes.
  * Linux proc stat reads treat ENOENT/ESRCH as an exited process; other read
  * failures propagate without changing lock scheduling or ownership.
+ * 可选 capture 在直接/持锁两条路径都旁录字节，stdout/stderr 原样分流显示。
  */
-import { spawn, spawnSync, type SpawnOptions } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -272,15 +273,24 @@ const send = (message: Message) => {
   if (process.connected) process.send!(message, () => {});
 };
 
+type Capture = (chunk: Buffer) => void;
+const mirrorOutput = (child: ChildProcess, capture?: Capture) => {
+  if (!capture) return;
+  child.stdout!.on("data", capture).pipe(process.stdout, { end: false });
+  child.stderr!.on("data", capture).pipe(process.stderr, { end: false });
+};
+
 const run = (
   program: string,
   args: string[],
   options: SpawnOptions,
+  capture?: Capture,
 ): Promise<Result> =>
   new Promise((resolveResult) => {
     const startedAt = new Date().toISOString();
     let failure: Error | undefined;
     const child = spawn(program, args, options);
+    mirrorOutput(child, capture);
     child.once("error", (error) => {
       failure = error;
     });
@@ -336,14 +346,16 @@ export const runVerification = async (
   program: string,
   args: string[],
   options: SpawnOptions,
+  capture?: Capture,
 ): Promise<Result> => {
+  if (capture) options = { ...options, stdio: ["inherit", "pipe", "pipe"] };
   const lock = resolve(
     checkout,
     git(checkout, ["rev-parse", "--git-common-dir"]),
     "run-spec-verification.lock",
   );
   if (!enabled || inheritedOwner(lock, options.env?.[markerKey]))
-    return run(program, args, options);
+    return run(program, args, options, capture);
   const streams = Array.isArray(options.stdio)
     ? options.stdio
     : [
@@ -371,6 +383,7 @@ export const runVerification = async (
       stdio: [...streams, "ipc"],
     },
   );
+  mirrorOutput(worker, capture);
   worker.on("message", (message: Message) => {
     if (message.type === "queue") {
       queuedAt ??= performance.now();

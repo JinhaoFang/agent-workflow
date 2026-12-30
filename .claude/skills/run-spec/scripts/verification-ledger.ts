@@ -10,10 +10,13 @@
  * Call withVerificationRecord and use its attempt.run for the verification step.
  * Each new invocation has its own UUID. A repository-scoped parent marker is
  * passed only to verification children, independently of mutex ownership.
+ * 完整验证台账另记本地非测试 Git 树指纹和去重失败用例；land、pr-check
+ * 实时转发验证程序的输出，失败时保留主工作区日志，诊断不触发重跑。
  */
-import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, realpathSync, writeSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, mkdirSync, openSync, realpathSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { cleanHead, failedTestNames, logLines, productSnapshot } from "./verification-evidence.ts";
 import { CheckFailure, gh, git } from "./shared.ts";
 import { runVerification } from "./verification-lock.ts";
 
@@ -59,30 +62,84 @@ export class VerificationAttempt {
   step = "preflight";
   queuedMinutes = 0;
   layer: "full" | "static" = "full";
+  caller: Caller;
+  logPath: string;
+  failureHint = "";
   verification: {
     startedAt: string;
     finishedAt: string;
     exitCode: number;
+    logPath?: string | null;
+    failedTests?: string[] | null;
+    productSnapshot?: string | null;
+    commandKey?: string;
   } | null = null;
 
-  constructor(root: string) {
+  constructor(root: string, caller: Caller, target: Target) {
     this.root = realpathSync(root);
+    this.caller = caller;
+    const label = target.kind === "tickets" ? "batch" : target.kind === "main" ? "main" : target.number;
+    this.logPath = join(this.root, ".codex-runs", `${caller}-${label}-${Date.now()}-${process.pid}.log`);
     this.parentInvocationId = parentInvocation(this.root);
   }
 
-  async run(...parameters: Parameters<typeof runVerification>) {
+  private async runLogged(checkout: string, enabled: boolean, program: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+    const full = this.layer === "full";
+    const quiet = this.caller === "verify";
+    let fd: number | undefined;
+    let saved = false;
+    if (quiet || full) {
+      try {
+        mkdirSync(join(this.root, ".codex-runs"), { recursive: true });
+        fd = openSync(this.logPath, "wx", 0o600);
+        saved = true;
+      } catch (error) {
+        if (quiet) throw error;
+        console.log("出错：完整验证日志无法创建，继续执行验证。");
+      }
+    }
+    const capture = (chunk: Buffer) => {
+      if (!saved) return;
+      try {
+        if (writeSync(fd!, chunk) !== chunk.length) throw new Error("日志写入不完整");
+      } catch {
+        saved = false;
+        console.log("出错：完整验证日志写入失败，验证结果不变。");
+      }
+    };
+    let result: Awaited<ReturnType<typeof runVerification>>;
+    try {
+      result = await runVerification(checkout, enabled, program, args, {
+        ...options,
+        stdio: quiet ? ["inherit", fd!, fd!] : "inherit",
+        env: { ...options.env, [invocationKey]: JSON.stringify({ root: this.root, invocationId: this.invocationId }) },
+      }, !quiet && fd !== undefined ? capture : undefined);
+    } finally {
+      if (fd !== undefined) {
+        try { closeSync(fd); }
+        catch { saved = false; console.log("出错：无法确认完整日志已保存，验证结果不变。"); }
+      }
+    }
+    if (!quiet && fd !== undefined && !result.error && !result.signal && result.status === 0) {
+      try { unlinkSync(this.logPath); saved = false; }
+      catch { console.log(`出错：通过后的临时验证日志未能删除：${this.logPath}`); }
+    }
+    if (!quiet && full && (result.error || result.signal)) {
+      const message = result.error ? "验证命令无法启动" : `验证命令被信号 ${result.signal} 中断`;
+      if (saved) {
+        try { appendFileSync(this.logPath, `\n出错：${message}。\n`); }
+        catch { saved = false; }
+      }
+      if (result.error || !result.startedAt) console.log(`出错：${message}；完整日志：${saved ? this.logPath : "未能保存"}`);
+    }
+    return { result, logPath: saved ? this.logPath : null };
+  }
+
+  async run(checkout: string, enabled: boolean, program: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
     this.step = "verify";
-    const [checkout, enabled, program, args, options] = parameters;
-    const result = await runVerification(checkout, enabled, program, args, {
-      ...options,
-      env: {
-        ...(options.env ?? process.env),
-        [invocationKey]: JSON.stringify({
-          root: this.root,
-          invocationId: this.invocationId,
-        }),
-      },
-    });
+    const full = this.layer === "full";
+    const head = full && this.caller !== "pr-check" ? cleanHead(options.cwd) : null;
+    const { result, logPath } = await this.runLogged(checkout, enabled, program, args, options);
     this.queuedMinutes = result.queuedMinutes;
     this.verification =
       !result.error && result.startedAt && result.finishedAt
@@ -92,6 +149,20 @@ export class VerificationAttempt {
             exitCode: result.status ?? 2,
           }
         : null;
+    if (full && this.verification) {
+      if (this.caller === "verify" || this.verification.exitCode !== 0) this.verification.logPath = logPath;
+      this.verification.productSnapshot = productSnapshot(options.cwd, head);
+      this.verification.commandKey = createHash("sha256").update(JSON.stringify([program, ...args])).digest("hex");
+      if (this.verification.exitCode !== 0) {
+        let names: string[] = [];
+        try {
+          if (logPath) names = failedTestNames(logLines(logPath));
+        } catch { console.log("出错：无法读取完整日志中的失败用例，验证结果不变。"); }
+        this.verification.failedTests = names.length ? names : null;
+        this.failureHint = `失败用例：${names.length ? JSON.stringify(names) : "未识别"}`;
+        if (this.caller !== "verify") console.log(`出错：${this.failureHint}；完整日志：${logPath ?? "未能保存"}`);
+      }
+    }
     return result;
   }
 }
@@ -105,7 +176,7 @@ export const withVerificationRecord = async (
 ): Promise<void> => {
   const startedAt = new Date().toISOString();
   const branch = dryRun ? null : verificationBranch(root, target);
-  const attempt = new VerificationAttempt(root);
+  const attempt = new VerificationAttempt(root, caller, target);
   let exitCode = 0;
   let stopReason: { step: string; message: string } | null = null;
   try {
@@ -167,6 +238,10 @@ exitCode：子命令最终退出码；stopReason：land 停下的 {step,message}
 step 为 preflight、rebase、install、verify、merge、push、copy、retain、remove-worktree 或 remove-branch；
 verification：实际验证的 {startedAt,finishedAt,exitCode}，不含排队、安装、合并和清理时间；
 尚未验证、验证程序无法启动或续做时跳过验证则为 null；正常启动后即使验证失败仍记录。
+完整验证非零退出时记录 logPath（主工作区完整日志）和去重用例名 failedTests，未识别为 null；旧行可无这些字段。
+识别 Playwright、Vitest、Go test、pytest、Node 自带测试等输出。不重跑，不据用例名判成败。
+land、pr-check 保留失败的完整日志，通过后删除本次临时日志；verify 的日志照常保留。
+productSnapshot 是干净本地验证的非测试 Git 树指纹，无法确认或 PR 检查为 null；commandKey 是验证命令参数数组的指纹。
 评分表先用完整台账建立父子关系，包装调用保留，verification.fullCount/fullMinutes 只汇总实际叶节点中 verification 非 null 的 full；
 一次包装内多次子验证分别计数，旧行按原口径，断链或冲突标缺数，不按时间重叠猜关系；启动失败计入 failures.verificationLaunch。
 排队与 land 继续按原始调用统计，包装行的等待和停止原因不因叶节点筛选丢失。
