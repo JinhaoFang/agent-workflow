@@ -20,6 +20,7 @@ import {
   integrationCommits,
   tickets,
   registry,
+  verificationRunning,
   pullRequest,
   time,
   list,
@@ -352,8 +353,10 @@ export async function dashboard(selected: string | null) {
     });
   }
   const done = issues.filter((i) => i.x).length,
+    verifying = ver.length > 0 || verificationRunning(p.root),
+    busy = live.length > 0 || verifying,
     end =
-      issues.length && done === issues.length
+      !busy && issues.length && done === issues.length
         ? Math.max(...issues.map((i) => i.x))
         : 0;
   const last = trials.filter((r) => r.r).at(-1) ?? trials.at(-1),
@@ -390,7 +393,8 @@ export async function dashboard(selected: string | null) {
     ]);
   const reportFile = end ? reportPath(p) : "",
     asOf = stale ? Math.min(now, Math.max(...observed)) : now;
-  const pr = end ? await pullRequest(p) : null;
+  const lookup = end ? await pullRequest(p) : null;
+  const pr = lookup?.data;
   return {
     key: "spec",
     id: p.id,
@@ -419,14 +423,16 @@ export async function dashboard(selected: string | null) {
     trials: walk ? 0 : trials.length,
     silent,
     questions: session?.questions || [],
-    inferredQuestion: session?.inferred,
+    verifying,
+    dispatching: live.length > 0,
+    stopped: !busy && session?.state === "idle",
     since: session?.at,
     off: session?.state === "off" ? session.at : null,
     miss: stale,
     rev_log: result.data.revisions.slice().reverse(),
     seats: profiles,
     end: end
-      ? { since: end, pr: pr?.url, left: pr?.left, report: !!reportFile }
+      ? { since: end, pr: pr?.url, stale: lookup?.stale, left: pr?.left, report: !!reportFile }
       : null,
     reportPath: reportFile,
   };

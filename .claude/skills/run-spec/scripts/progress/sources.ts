@@ -69,6 +69,12 @@ export const section = (body: string, name: string) => {
     .map((l) => l.trim().replace(/^(?:[-*]|\d+[.)、])\s*/, ""))
     .filter(Boolean);
 };
+export function verificationRunning(root: string) {
+  return list(join(root, ".git/run-spec-verification.lock")).some((file) => {
+    const owner = /^([1-9]\d*)-[^.]+\.[\w-]+$/.exec(file);
+    return owner && alive(Number(owner[1]));
+  });
+}
 export function registry() {
   const records = new Map<string, Row>();
   for (const r of lines(join(dispatchHome(), "runs.jsonl"))) {
@@ -328,8 +334,9 @@ export async function tickets(p: Project) {
   });
 }
 export async function pullRequest(p: Project) {
-  return (
-    await cached(p.id + "/pr", async () => {
+  return cached(
+    p.id + (p.closed ? "/pr" : "/open-pr"),
+    async () => {
       const args = p.branch
         ? ["--head", p.branch]
         : ["--search", `"#${p.number}" in:body`];
@@ -338,7 +345,7 @@ export async function pullRequest(p: Project) {
         "list",
         ...args,
         "--state",
-        "all",
+        p.closed ? "all" : "open",
         "--json",
         "url,body",
         "--limit",
@@ -367,6 +374,6 @@ export async function pullRequest(p: Project) {
               ? left
               : undefined,
       };
-    })
-  ).data;
+    },
+  );
 }

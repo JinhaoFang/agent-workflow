@@ -31,7 +31,7 @@ function collect(id: string | null, fallback: typeof dashboard): Promise<Model> 
 export const progressCommand: Command = {
   positionals: 0,
   options: { port: { type: "string" } },
-  help: `${entry} progress [--port <端口>]\n在前台启动本机进展页：http://127.0.0.1:${defaultPort}/，Ctrl+C 停止。先显示上次结果和时间，打开后现算；前台每分钟刷新，切回时立即刷新。\n首次 dispatch 静默启动；CI、node:test 和预览不自动启动。RUN_SPEC_PROGRESS_PORT 可隔离本机实例（设 0 关闭自动启动）；手动 --port 0 自动分配临时端口。\n工单正文单独一行「路线：<段名>」；spec 正文「路线」一节按顺序每行一个段名。未归类的工单放公共部分，无路线一节时合为「全部工单」。\n试跑报告单独一行「走到：<段名>」，填真实数据已经走通的最后一段（含本段）。没有这行或名称对不上不算走通。\nGitHub 不可用时标明缓存时间；个人缓存不写进项目。只投影派发主会话待答的问题、选项或等人时的末段，不提供原记录下载。`,
+  help: `${entry} progress [--port <端口>]\n在前台启动本机进展页：http://127.0.0.1:${defaultPort}/，Ctrl+C 停止。先显示上次结果和时间，打开后现算；前台每分钟刷新，切回时立即刷新。\n首次 dispatch 静默启动；CI、node:test 和预览不自动启动。RUN_SPEC_PROGRESS_PORT 可隔离本机实例（设 0 关闭自动启动）；手动 --port 0 自动分配临时端口。\n工单正文单独一行「路线：<段名>」；spec 正文「路线」一节按顺序每行一个段名。未归类的工单放公共部分，无路线一节时合为「全部工单」。\n试跑报告单独一行「走到：<段名>」，填真实数据已经走通的最后一段（含本段）。没有这行或名称对不上不算走通。\nGitHub 不可用时标明缓存时间；个人缓存不写进项目。只显示主会话提问工具的问题和选项，不显示普通回复正文，不提供原记录下载。`,
   execute: async (values) => {
     const raw = String(
       values.port ?? process.env.RUN_SPEC_PROGRESS_PORT ?? defaultPort,

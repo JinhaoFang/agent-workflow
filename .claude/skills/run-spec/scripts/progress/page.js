@@ -37,6 +37,9 @@ const du = (t) => {
 const project = (id) =>
   "?" + new URLSearchParams({ project: id, v, h: String(span) });
 const quiet = (n) => (s.silent[n] ? s.t - s.silent[n] : 0);
+const stopped = () => s.stopped && !s.end && !s.closed && !s.miss
+  ? `从 ${day(s.since)} ${hm(s.since)} 开始，到会话里看`
+  : "";
 function title() {
   if (s.key === "unavailable") return "暂时取不到工单状态";
   if (s.key === "empty")
@@ -45,15 +48,19 @@ function title() {
     return s.t - s.asOf >= 60
       ? `${du(s.t - s.asOf)}没有更新`
       : "工单状态暂未更新";
-  if (s.off) return `会话 ${du(s.t - s.off)}没有动静`;
   if (s.questions.length) return `有 ${s.questions.length} 件事等你决定`;
+  if (s.rev || s.walk?.on)
+    return `${s.run.length ? "" : "这一批做完了，"}正在${[s.walk?.on && "试跑", s.rev && "审查"].filter(Boolean).join("和")}`;
+  if (s.verifying) return "正在验证";
   if (s.closed) return "全部做完";
-  if (s.end) return "全部做完，等你合并";
+  if (s.end?.stale) return "工单都关了，暂时查不到 PR 状态";
+  if (s.end) return s.end.pr ? "全部做完，等你合并" : "工单都关了，还没开 PR";
+  if (stopped()) return "主会话停下来了，可能在等你";
   if (!s.start) return `拆好了 ${s.total} 张工单，还没开始派发`;
   const stuck = s.run.filter((r) => quiet(r.n));
   if (stuck.length) return `${stuck.length} 个派发卡住了，其余照常`;
-  if (!s.run.length && (s.rev || s.walk?.on))
-    return `这一批做完了，正在${[s.walk?.on && "试跑", s.rev && "审查"].filter(Boolean).join("和")}`;
+  if (s.dispatching) return s.run.length ? `${s.run.length} 个派发在跑` : "派发任务正在执行";
+  if (s.off) return `会话 ${du(s.t - s.off)}没有动静`;
   return "正常推进，没有等你的事";
 }
 function doing() {
@@ -76,6 +83,7 @@ function doing() {
 function sub() {
   return (
     [
+      stopped(),
       s.miss
         ? `下面是 ${hm(s.asOf)} 的情况。工单状态是 ${day(s.miss)} ${hm(s.miss)} 的，之后没有取到`
         : "",
@@ -122,7 +130,7 @@ const asks = () =>
   s.questions
     .map(
       (q) =>
-        `<div class="askc"><div><h3>${e(q.q)}</h3><p class="m n" style="margin-top:8px;font-size:14px">${s.inferredQuestion ? "根据主会话末段推断。" : ""}已经等了 ${du(s.t - s.since)}。到会话里回答。</p></div><div>${opts(q)}</div></div>`,
+        `<div class="askc"><div><h3>${e(q.q)}</h3><p class="m n" style="margin-top:8px;font-size:14px">已经等了 ${du(s.t - s.since)}。到会话里回答。</p></div><div>${opts(q)}</div></div>`,
     )
     .join("");
 const walk = () => {
@@ -245,7 +253,7 @@ function timeline() {
     );
   const rl = s.reviews.filter((g) => g.e > from),
     off = s.off || (s.miss ? s.asOf : 0);
-  return `<div class="b"><header><h1>${title()}</h1><span class="m n">${s.done} / ${s.total} 张${doing() ? "，" + doing() : ""}</span>${s.questions.length ? `<button class="pill" data-ask>${e(s.questions[0].q)}</button>` : ""}<span class="legend">${[
+  return `<div class="b"><header><h1>${title()}</h1><span class="m n">${stopped() ? stopped() + "。" : ""}${s.done} / ${s.total} 张${doing() ? "，" + doing() : ""}</span>${s.questions.length ? `<button class="pill" data-ask>${e(s.questions[0].q)}</button>` : ""}<span class="legend">${[
     ["work", "开发"],
     ["check", "合并前检查"],
     ["review", "审查"],
@@ -334,8 +342,8 @@ function detail(n) {
   ev.sort((a, b) => b[0] - a[0]);
   return `<span class="m n">工单 ${n}</span><h3>${e(l.t)}</h3>${l.block.length ? `<p>等前面的工单：${l.block.map((b) => "#" + Number(b)).join("、")}</p>` : ""}${ev.length ? ev.map((x) => `<div class="log" style="grid-template-columns:96px 16px 1fr"><span class="m n">${dt(x[0]).getDate()} 日 ${hm(x[0])}</span><i class="dot ${x[2]}"></i><span>${e(x[1])}</span></div>`).join("") : '<p class="m">还没开工</p>'}${l.accept ? `<div class="turn">${acceptance(l.accept)}</div>` : ""}`;
 }
-function openDrawer(html, ticket = "") {
-  drawer.dataset.ticket = ticket;
+function openDrawer(html, kind = "left") {
+  drawer.dataset.kind = kind;
   drawer.innerHTML = '<button class="x" aria-label="关闭">关闭</button><div class="content">' + html + '</div>';
   drawer.classList.add("on");
   drawer.querySelector("button").focus();
@@ -361,12 +369,18 @@ function draw(preserve = false) {
   }
   if (preserve) {
     scrollTo(0, y);
-    const n = Number(drawer.dataset.ticket);
-    if (drawer.classList.contains("on") && s.lanes?.some((l) => l.n === n)) {
-      const offset = drawer.scrollTop, content = drawer.querySelector(".content"), html = detail(n);
-      if (content.innerHTML !== html) content.innerHTML = html;
-      drawer.scrollTop = offset;
+    if (!drawer.classList.contains("on")) return;
+    const kind = drawer.dataset.kind, n = Number(kind);
+    if (kind !== "ask" && !s.lanes?.some((l) => l.n === n)) return;
+    const offset = drawer.scrollTop, content = drawer.querySelector(".content");
+    if (kind === "ask" && !s.questions?.length) {
+      drawer.classList.remove("on");
+      content.innerHTML = "";
+      return;
     }
+    const html = kind === "ask" ? asks() : detail(n);
+    if (content.innerHTML !== html) content.innerHTML = html;
+    drawer.scrollTop = offset;
   }
 }
 document.addEventListener("click", (ev) => {
@@ -376,7 +390,7 @@ document.addEventListener("click", (ev) => {
     return;
   }
   if (b.dataset.t) openDrawer(detail(+b.dataset.t), b.dataset.t);
-  else if (b.hasAttribute("data-ask")) openDrawer(asks());
+  else if (b.hasAttribute("data-ask")) openDrawer(asks(), "ask");
   else if (b.hasAttribute("data-left"))
     openDrawer(
       "<h3>没修的问题</h3>" +
