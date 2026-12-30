@@ -33,7 +33,7 @@ npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill se
 | `workflow-v5` | 按全流程核查修正授权边界和规则漂移；独立审查由用户选择；嵌套验证按实际执行统计，辅助派发显式关联，审查索引按需读取，派发明细可视化。角色与工具解绑：按席位和工作类型配置框架与模型，自带派发层支持 Codex、Claude Code、pi。汇报检查做成 `report-check` 命令；新增可选的 `verification` 技能 | `docs/reports/spec-16-workflow-v5.html`、`docs/reports/spec-22-agent-seats.html`、`docs/reports/spec-23-verification.html` |
 | `workflow-v6` | 派发层支持第四个框架 agy：席位可以配 agy，`doctor` 核对 agy 的模型名，评分表读 agy 的会话；只给读文件工具或不给工具的两个席位误配时 `doctor` 当场报错。评分表修正跨天、半途中断、纯主会话几种情况的统计。汇报改为可收起的目录加页签，用图比较时间和用量，`report-check` 逐个切换页签检查 | `docs/reports/spec-50-agy-integration.html`、`docs/reports/spec-51-report-v6.html` |
 | `workflow-v7` | 只删不加：删掉 `watch` 和巡检席位、评分表的子代理用量和批量折叠、字符串 spec 号、`review --session`；修 `run` 不认绝对路径和 `report-check` 在 GitHub Actions 上收尾不稳 | 观察记录第 144—148 条，spec #74 |
-| `workflow-v8` | 按 PathJX、clinmesh 十二月的真实使用改：每批工单合并后先用真实数据试跑，再审查；审查的问题要跑出来才算数，返工只复核自己的差异，有明确的停止条件；`land` 可以一次收几张工单、只验证一次；挂住的派发自己结束，派出去的 agent 不和验证抢 CPU；`run --ref` 在临时工作区里跑审查和试跑；agy 的成败判断、很长的评分表修好 | 观察记录第 162—176 条，spec #85 |
+| `workflow-v8` | 按 PathJX、clinmesh 十二月的真实使用改：每批工单合并后先用真实数据试跑，再审查；审查的问题要跑出来才算数，返工只复核自己的差异，有明确的停止条件；`land` 可以一次收几张工单、只验证一次；挂住的派发自己结束，派出去的 agent 不和验证抢 CPU；`run --ref` 在临时工作区里跑审查和试跑；agy 的成败判断、很长的评分表修好 | `docs/reports/spec-85-trial-and-review-exit.html`，观察记录第 162—178 条 |
 
 v3.1 及以前的版本发布在 `JinhaoFang/video-studio`，同名 tag 两边都有，内容相同；已经从 video-studio 安装的仓库照常可用，换到本仓库只需要把命令里的仓库名改掉。
 
