@@ -23,7 +23,7 @@
  * SOFTWARE.
  * 保留 stdin、原始日志、统一事件、进度和 v1 全局登记；不接管窗口或托管服务。
  * 成败与用量由适配器给出，保存为同名 .json 和登记的 end 字段。
- * 外部信号只登记 interrupted，不伪造 end；仍存活的 agent 继续占名额。
+ * 外部中断先登记 interrupted 再结束框架进程组，不伪造 end。
  * onHung 由工单调用者通过私有 IPC 接收，按 worktree 状态给出续做命令；辅助派发打印原调用。
  * recordsRoot 可分离执行与记录目录，onRecord 在独占记录名确定后登记精确归属。
  */
@@ -141,10 +141,22 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
       progress(`提示：${message}`);
       if (!interactive) console.log(`提示：${message}`);
     };
+    const signals = ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"] as const;
+    let interrupted = false;
+    const interrupt = (signal: NodeJS.Signals) => {
+      if (interrupted) return;
+      interrupted = true;
+      registry({ event: "interrupted", id, signal, at: Date.now() });
+      try { appendFileSync(paths.progress, `\n=== 派发脚本收到 ${signal}，被外部中断 ===\n`); }
+      catch (error) { console.error(`出错：未能写入中断进度：${(error as Error).message}`); }
+      if (watch) watch.interrupt(signal, () => process.exit(1));
+      else process.exit(1);
+    };
+    for (const signal of signals) process.on(signal, interrupt);
     const child = spawnAgent(command.executable, command.args, root, warn);
     watch = watchAgent(child, () => {
       hung = true;
-      emit({ kind: "error", text: "派发挂住：长时间无新事件，两次采样均空闲且 CPU 时间未增加，已结束派发进程组。" });
+      emit({ kind: "error", text: "派发挂住：长时间无新事件，两次采样之间整组与可追溯后代的 CPU 用量低于空闲阈值，已结束派发进程组。" });
     }, warn);
     registry({ event: "spawned", id, codexPid: adapter.id === "codex" ? child.pid ?? null : undefined, agentPid: child.pid ?? null, at: Date.now() });
     child.stdout.setEncoding("utf8");
@@ -162,20 +174,11 @@ const runPrepared = async (adapter: Adapter, settings: SeatSettings, parsed: Ret
     let failed = false;
     child.on("error", error => { failed = true; emit({ kind: "error", text: `启动 ${adapter.label} 失败：${error.message}` }); });
     child.stdin.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") { failed = true; emit({ kind: "error", text: error.message }); } });
-    const signals = ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"] as const;
-    const handlers = signals.map(signal => {
-      const handler = () => {
-        appendFileSync(paths.progress, `\n=== 派发脚本收到 ${signal}，被外部中断 ===\n`);
-        registry({ event: "interrupted", id, signal, at: Date.now() });
-        process.exit(1);
-      };
-      process.on(signal, handler);
-      return { signal, handler };
-    });
     child.stdin.end(command.stdin, "utf8");
     child.on("close", code => {
+      if (interrupted) return;
       watch?.stop();
-      for (const { signal, handler } of handlers) process.off(signal, handler);
+      for (const signal of signals) process.off(signal, interrupt);
       if (!hung && !failed && code !== 0) {
         const tail = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-5).join("\n");
         if (tail) emit({ kind: "error", text: tail });

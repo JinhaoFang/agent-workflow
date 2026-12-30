@@ -1,15 +1,32 @@
 /**
  * 派发专用的进程组：nice 在 exec 前降低优先级，调用者不变。55 分钟来自
  * PathJX-01、video-studio 事件回放（成功最长 46.49 分钟；四段超过 105 分钟）。
- * 静默后才定期查本组及仍有亲缘关系的后代，隔一分钟比较成员与累计 CPU 时间。
- * Linux 取 /proc 的时钟滴答（含已回收子进程），不把 ps 的整秒舍入当作空闲。
+ * 静默后才查本组与可追溯后代。每个活进程加自身与已 wait 子进程的 CPU；僵尸也计到被回收为止。
+ * 对整棵树作差，成员的时间转入父进程时不重复相加；失去原来的树根或计数回退时重新取基线。
  * 组长先退出但管道未关闭时只认仍存活的原组成员，不凭一个可能复用的组号发信号。
  */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants, readFileSync } from "node:fs";
+import { accessSync, constants, readdirSync, readFileSync } from "node:fs";
 
 const silenceMs = 55 * 60_000;
 const sampleMs = 60_000;
+const idleCoreFraction = 0.02;
+const signalGraceMs = 350;
+let tickMs: number | undefined;
+
+const linuxTickMs = () => {
+  if (tickMs !== undefined) return tickMs;
+  const result = spawnSync("getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 500 });
+  const hz = Number(result.stdout);
+  if (result.status !== 0 || !Number.isSafeInteger(hz) || hz <= 0) throw new Error("无法确定 /proc 的 CPU 滴答频率");
+  return tickMs = 1000 / hz;
+};
+
+const psTimeMs = (text: string) => {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+\.\d+)$/.exec(text);
+  if (!match) throw new Error("ps 未提供亚秒精度的累计 CPU 时间");
+  return (((Number(match[1] ?? 0) * 24 + Number(match[2] ?? 0)) * 60 + Number(match[3])) * 60 + Number(match[4])) * 1000;
+};
 
 export const commandText = (argv: string[]): string => argv.map(word =>
   /^[\w./:=+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(" ");
@@ -27,78 +44,103 @@ export const spawnAgent = (exe: string, args: string[], cwd: string, warn: (mess
   return spawn(exe, args, { cwd, detached, shell: false, windowsHide: true, stdio: "pipe" });
 };
 
-const snapshot = (group: number) => {
-  const result = spawnSync("ps", ["-A", ...(process.platform === "darwin" ? ["-S"] : []), "-o", "pid=,ppid=,pgid=,stat=,time=,lstart="], {
-    encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 3000, maxBuffer: 16 * 1024 * 1024,
+type Proc = { pid: number; parent: number; pgid: number; state: string; start: string; cpuMs: number };
+
+const processes = (measure: boolean): Proc[] => {
+  if (process.platform === "linux") {
+    const unit = measure ? linuxTickMs() : 0;
+    const rows: Proc[] = [];
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      let stat: string;
+      try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ESRCH" || code === "ENOENT" || (!measure && (code === "EPERM" || code === "EACCES"))) continue;
+        throw error;
+      }
+      const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+      if (!fields[19]) throw new Error("进程组采样不完整");
+      rows.push({ pid: Number(entry), parent: Number(fields[1]), pgid: Number(fields[2]), state: fields[0], start: fields[19],
+        cpuMs: unit * fields.slice(11, 15).reduce((sum, field) => sum + Number(field), 0) });
+    }
+    return rows;
+  }
+  const result = spawnSync("ps", ["-A", ...(measure ? ["-S"] : []), "-o", "pid=,ppid=,pgid=,stat=,time=,lstart="], {
+    encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: measure ? 500 : 200, maxBuffer: 16 * 1024 * 1024,
   });
   if (result.status !== 0 || result.error) throw new Error("无法用 ps 读取进程组与 CPU 时间");
-  const children = new Map<number, number[]>();
-  const stats = new Map<number, { pgid: number; state: string; cpu: string; start: string }>();
-  const pending: number[] = [];
-  for (const line of result.stdout.trim().split("\n")) {
+  return result.stdout.trim().split("\n").map(line => {
     const row = /^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+([\d:.\-]+)\s+(.+)$/.exec(line.trim());
     if (!row) throw new Error("ps 没有返回完整的进程组与 CPU 时间");
-    const [, pidText, parentText, pgid, state, cpu, start] = row;
-    const pid = Number(pidText), parent = Number(parentText);
-    stats.set(pid, { pgid: Number(pgid), state, cpu, start });
-    if (!children.has(parent)) children.set(parent, []);
-    children.get(parent)!.push(pid);
-    if (Number(pgid) === group) pending.push(pid);
+    const [, pid, parent, pgid, state, cpu, start] = row;
+    return { pid: Number(pid), parent: Number(parent), pgid: Number(pgid), state, start, cpuMs: measure ? psTimeMs(cpu) : 0 };
+  });
+};
+
+const snapshot = (group: number, measure = true) => {
+  const children = new Map<number, Proc[]>();
+  const pending: Proc[] = [];
+  let leader = false;
+  for (const row of processes(measure)) {
+    if (row.pid === group) leader = true;
+    if (row.pgid === group) pending.push(row);
+    if (!children.has(row.parent)) children.set(row.parent, []);
+    children.get(row.parent)!.push(row);
   }
-  const seen = new Set<number>(), members = new Set<string>();
-  const clocks = [];
-  let busy = false;
+  const members = new Set<string>(), seen = new Map<number, Proc>();
+  let cpuMs = 0, busy = false;
   while (pending.length) {
-    const pid = pending.pop()!;
-    if (seen.has(pid)) continue;
-    seen.add(pid);
-    for (const child of children.get(pid) ?? []) pending.push(child);
-    let { pgid, state, cpu, start } = stats.get(pid)!;
-    if (process.platform === "linux") {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-      if (!fields[19] || Number(fields[2]) !== pgid) throw new Error("进程组采样不完整");
-      start = fields[19];
-      cpu = fields.slice(11, 15).join(":");
-      state = fields[0];
-    }
-    if (/^[ZX]/.test(state)) continue;
-    const id = `${pid}:${start}`;
-    if (pgid === group) members.add(id);
-    if (/^[RDU]/.test(state)) busy = true;
-    clocks.push(`${id}:${cpu}`);
+    const row = pending.pop()!;
+    if (seen.has(row.pid)) continue;
+    seen.set(row.pid, row);
+    if (measure) for (const child of children.get(row.pid) ?? []) pending.push(child);
+    cpuMs += row.cpuMs;
+    if (/^[ZX]/.test(row.state)) continue;
+    if (row.pgid === group) members.add(`${row.pid}:${row.start}`);
+    if (/^[RDU]/.test(row.state)) busy = true;
   }
-  return { members, leader: stats.has(group), idle: members.size && !busy ? clocks.sort().join(",") : undefined };
+  const roots = [...seen.values()].filter(row => !seen.has(row.parent));
+  return { members, leader, roots, seen, cpuMs, busy, at: performance.now() };
 };
 
 export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => void, warn: (message: string) => void) => {
   const pid = child.pid;
-  if (!pid || process.platform === "win32") return { event() {}, stop() {} };
-  let stopped = false, sampling = false, warned = false;
-  let previous: string | undefined, orphans: Set<string> | undefined;
+  if (!pid || process.platform === "win32") return { event() {}, stop() {}, interrupt(_signal: NodeJS.Signals, done: () => void) { child.kill(); done(); } };
+  let stopped = false, sampling = false, warned = false, interrupting = false;
+  let rememberAfterExit: NodeJS.Immediate | undefined;
+  let previous: ReturnType<typeof snapshot> | undefined, orphans: Set<string> | undefined;
+  const leaderRunning = () => child.exitCode === null && child.signalCode === null;
+  const owned = ({ leader, members }: ReturnType<typeof snapshot>) => leaderRunning() ? leader :
+    !leader && [...members].some(member => orphans?.has(member));
   const warning = (error: unknown) => {
     if (!warned) warn(`本次无法确认或结束挂住的进程组，继续派发：${(error as Error).message}`);
     warned = true;
   };
-  child.once("exit", () => setImmediate(() => {
-    if (stopped) return;
+  const rememberOrphans = () => {
+    rememberAfterExit = undefined;
     try {
-      const group = snapshot(pid);
+      const group = snapshot(pid, false);
       if (!group.leader) orphans = group.members;
     } catch (error) { warning(error); }
-  }));
+  };
+  child.once("exit", () => {
+    if (interrupting) rememberOrphans();
+    else if (!stopped) rememberAfterExit = setImmediate(rememberOrphans);
+  });
   const sample = () => {
     sampling = true;
     try {
-      const { members, leader, idle } = snapshot(pid);
-      const owned = child.exitCode === null && child.signalCode === null ? leader :
-        !leader && [...members].some(member => orphans?.has(member));
-      if (!owned) warning(new Error("不能确认这是原派发进程组"));
-      if (owned && idle !== undefined && idle === previous) {
-        process.kill(-pid, "SIGKILL");
-        stopped = true;
+      const current = snapshot(pid);
+      const usable = owned(current) && current.members.size > 0;
+      if (!usable) warning(new Error("不能确认这是原派发进程组"));
+      if (usable && !current.busy && previous && previous.roots.every(row => current.seen.get(row.pid)?.start === row.start)) {
+        const used = current.cpuMs - previous.cpuMs;
+        if (used >= 0 && used < (current.at - previous.at) * idleCoreFraction) {
+          process.kill(-pid, "SIGKILL");
+          stopped = true;
+        }
       }
-      previous = owned ? idle : undefined;
+      previous = usable && !current.busy ? current : undefined;
     } catch (error) { previous = undefined; warning(error); }
     if (stopped) {
       hung();
@@ -117,6 +159,40 @@ export const watchAgent = (child: ChildProcessWithoutNullStreams, hung: () => vo
       previous = undefined;
       timer = setTimeout(sample, silenceMs);
     },
-    stop() { stopped = true; clearTimeout(timer); },
+    stop() { stopped = true; clearTimeout(timer); clearImmediate(rememberAfterExit); },
+    interrupt(signal: NodeJS.Signals, done: () => void) {
+      interrupting = stopped = true;
+      clearTimeout(timer);
+      if (rememberAfterExit) { clearImmediate(rememberAfterExit); rememberOrphans(); }
+      const send = (value: NodeJS.Signals) => {
+        try {
+          if (!leaderRunning()) {
+            const group = snapshot(pid, false);
+            if (!owned(group)) {
+              if (group.members.size) warn(`不能确认这是原派发进程组，未发送 ${value}`);
+              return false;
+            }
+          }
+          process.kill(-pid, value);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") warn(`无法向派发进程组发送 ${value}：${(error as Error).message}`);
+          return false;
+        }
+      };
+      if (!send(signal)) { done(); return; }
+      setTimeout(() => {
+        if (!send("SIGKILL")) { done(); return; }
+        const deadline = performance.now() + 200;
+        const waitForGroup = () => {
+          try { process.kill(-pid, 0); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") { done(); return; }
+          }
+          if (performance.now() < deadline) setTimeout(waitForGroup, 10);
+          else { warn("已发送 SIGKILL，进程组仍可见（可能尚未回收）"); done(); }
+        };
+        waitForGroup();
+      }, signalGraceMs);
+    },
   };
 };

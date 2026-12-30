@@ -37,6 +37,9 @@ if (args.includes('--version')) { if (process.env.CASE === 'version-failure') pr
 const stdin = fs.readFileSync(0, 'utf8');
 fs.writeFileSync('captured.json', JSON.stringify({args,stdin}));
 if (process.env.CASE === 'hold') { setInterval(() => {}, 1000); }
+else if (process.env.CASE === 'hold-tree') {
+  require('node:child_process').spawn(process.execPath, ['-e', "const fs=require('node:fs'); process.on('SIGTERM',()=>fs.writeFileSync('forwarded','SIGTERM')); fs.writeFileSync('descendant',String(process.pid)); setInterval(()=>{},1000)"], {stdio:'ignore'});
+}
 else {
   const events = ${JSON.stringify(events)};
   for (const event of events) {
@@ -144,35 +147,46 @@ for (const [scenario, status, success, usage] of [["nonzero", 7, false, true], [
   });
 }
 
-test("built-in CLI signal preserves interrupted registry and live orphan slot without a false footer", async () => {
+for (const signal of ["SIGKILL", "SIGTERM"] as const) test(signal === "SIGKILL" ? "派发进程被 SIGKILL 后孤儿继续占名额" : "派发进程收到 SIGTERM 后组长与拒绝退出的后代都已结束", { skip: process.platform === "win32" }, async () => {
   const f = fixture();
-  let agentPid: number | undefined;
-  const child = spawn(process.execPath, [entry, ...sample.task], { cwd: f.root, env: { ...f.env, CASE: "hold" }, stdio: "ignore" });
+  const forced = signal === "SIGKILL";
+  let agentPid: number | undefined, descendant: number | undefined;
+  const child = spawn(process.execPath, [entry, ...sample.task], { cwd: f.root, env: { ...f.env, CASE: forced ? "hold" : "hold-tree" }, stdio: "ignore" });
   try {
     const deadline = Date.now() + 10000;
-    while (!existsSync(join(f.root, "captured.json"))) {
+    while (!existsSync(join(f.root, forced ? "captured.json" : "descendant"))) {
       assert.ok(Date.now() < deadline, "假 Codex 没有启动");
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     const rows = () => readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     agentPid = rows().find(row => row.event === "spawned").agentPid;
+    if (!forced) descendant = Number(readFileSync(join(f.root, "descendant"), "utf8"));
     const exited = once(child, "exit");
-    child.kill("SIGTERM");
-    const [code] = await exited;
-    assert.equal(code, 1);
-    assert.equal(rows().at(-1).event, "interrupted");
+    child.kill(signal);
+    const [code, reason] = await exited;
+    assert.equal(code, forced ? null : 1);
+    assert.equal(reason, forced ? signal : null);
+    assert.equal(rows().at(-1).event, forced ? "spawned" : "interrupted");
     assert.ok(!rows().some(row => row.event === "end"));
     const progress = readFileSync(join(f.root, ".codex-runs/sample.progress.log"), "utf8");
-    assert.match(progress, /派发脚本收到 SIGTERM/);
+    if (!forced) {
+      assert.match(progress, /派发脚本收到 SIGTERM/);
+      assert.equal(readFileSync(join(f.root, "forwarded"), "utf8"), signal);
+      for (const pid of [agentPid, descendant]) {
+        const state = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+        assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), `PID ${pid} 仍存活：${state.stdout}`);
+      }
+    }
     assert.doesNotMatch(progress, /Codex 结束/);
     const slots = spawnSync(process.execPath, [tickets, "slots"], { cwd: f.root, env: f.env, encoding: "utf8" });
     assert.equal(slots.status, 0, slots.stderr);
-    assert.match(slots.stdout, /名字：sample/);
-    assert.match(slots.stdout, /空余名额：1\/2/);
-    evidence("interrupted.txt", progress + slots.stdout + JSON.stringify(rows(), null, 2));
+    if (forced) assert.match(slots.stdout, /名字：sample/);
+    else assert.doesNotMatch(slots.stdout, /名字：sample/);
+    assert.match(slots.stdout, forced ? /空余名额：1\/2/ : /空余名额：2\/2/);
+    evidence(`interrupted-${signal}.txt`, progress + slots.stdout + JSON.stringify(rows(), null, 2));
   } finally {
     child.kill();
-    if (agentPid) { try { process.kill(agentPid); } catch {} }
+    for (const pid of [agentPid, descendant]) if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
     f.cleanup();
   }
 });

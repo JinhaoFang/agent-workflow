@@ -311,7 +311,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
         });
         let hung = false;
         child.on("message", message => { if ((message as { type?: string })?.type === "dispatch-hung") hung = true; });
-        let limited = false;
+        let limited = false, interrupted = false;
         const pipe = (
           stream: NodeJS.ReadableStream,
           output: NodeJS.WriteStream,
@@ -343,7 +343,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
         }, 100);
         const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
         const handlers = signals.map((signal) => {
-          const handler = () => child.kill(signal);
+          const handler = () => { interrupted = true; child.kill(signal); };
           process.on(signal, handler);
           return { signal, handler };
         });
@@ -354,7 +354,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
             process.off(signal, handler);
           if (signal)
             reject(new Error("派发程序运行出错或被信号中断；worktree 已保留"));
-          else complete({ code, limited, hung });
+          else complete({ code, limited: limited && !interrupted, hung });
         });
       });
       release();

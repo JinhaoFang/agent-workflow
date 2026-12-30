@@ -1441,7 +1441,7 @@ if (process.env.HOLD_DISPATCH) {
 };
 
 test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win32", concurrency: true }, async t => {
-  await Promise.all((["dirty", "clean", "busy", "events", "unknown-cpu"] as const).map(scenario => t.test(scenario, async () => {
+  await Promise.all((["dirty", "clean", "heartbeat", "busy", "short-jobs", "events", "unknown-cpu"] as const).map(scenario => t.test(scenario, async () => {
     const f = queueFixture();
     const clock = join(f.temporary, "short-clock.cjs");
     const agent = join(f.temporary, "agent.cjs");
@@ -1452,7 +1452,15 @@ test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win
     try {
       writeFileSync(clock, `if (process.argv[1]?.endsWith('dispatch-task.ts')) {
         const schedule = global.setTimeout;
-        global.setTimeout = (fn, ms, ...args) => schedule(fn, ms >= 60000 ? Math.max(350, ms / 1650) : ms, ...args);
+        let samples = 0;
+        global.setTimeout = (fn, ms, ...args) => {
+          if (ms < 60000) return schedule(fn, ms, ...args);
+          const interval = ${scenario === "heartbeat" ? 3000 : scenario === "short-jobs" ? 1000 : 350};
+          return schedule(() => {
+            fn(...args);
+            if (${scenario === "short-jobs"}) require('node:fs').writeFileSync(${JSON.stringify(info("pulse"))}, String(++samples));
+          }, ms === 60000 ? interval : 2000);
+        };
       }`);
       const identify = `const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
         const save = (name, data) => fs.writeFileSync(path.join(process.env.CODEX_DISPATCH_HOME, name + '.json'), JSON.stringify(data));
@@ -1468,7 +1476,20 @@ test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win
             Atomics.wait(sleeper, 0, 0, 45);
           }
           save('cpu', process.cpuUsage(start));
-        } else if (${scenario === "dirty" || scenario === "clean"}) setInterval(() => {}, 60000);
+        } else if (${scenario === "short-jobs"}) {
+          let count = 0;
+          const jobs = [];
+          const watcher = fs.watch(process.env.CODEX_DISPATCH_HOME, (_, file) => {
+            if (file !== 'pulse.json') return;
+            const next = Number(fs.readFileSync(${JSON.stringify(info("pulse"))}, 'utf8'));
+            if (next <= count) return;
+            count = next;
+            const job = require('node:child_process').spawnSync(process.execPath, ['-e', 'const end=Date.now()+120; while(Date.now()<end){}; console.log(JSON.stringify(process.cpuUsage()))'], {encoding:'utf8'});
+            jobs.push(JSON.parse(job.stdout));
+            save('jobs', jobs);
+            if (count >= 3) watcher.close();
+          });
+        } else if (${scenario === "dirty" || scenario === "clean" || scenario === "heartbeat"}) setInterval(() => {}, 60000);
         else setTimeout(() => {}, 4600);`);
       writeFileSync(agent, `${identify}
         if (process.argv.includes('--version')) { console.log('codex-cli fixture'); process.exit(0); }
@@ -1478,12 +1499,21 @@ test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win
           fs.writeFileSync('unfinished.txt', '中断前的内容\\n');
           console.log(JSON.stringify({type:'error', message:'Concurrency limit exceeded'}));
         }
-        const worker = require('node:child_process').spawn(process.execPath, [${JSON.stringify(worker)}], {stdio:${JSON.stringify(scenario === "clean" ? "inherit" : "ignore")}});
+        if (${scenario === "heartbeat"}) {
+          const start = process.cpuUsage();
+          let beats = 0;
+          setInterval(() => {
+            const until = performance.now() + 7;
+            while (performance.now() < until) {}
+            save('heart', {beats: ++beats, cpu: process.cpuUsage(start)});
+          }, 1000);
+        }
+        const worker = require('node:child_process').spawn(process.execPath, [${JSON.stringify(worker)}], {detached:${scenario === "short-jobs"}, stdio:${JSON.stringify(scenario === "clean" ? "inherit" : "ignore")}});
         if (${scenario === "clean"}) { worker.unref(); process.exit(0); }
         const event = () => console.log(JSON.stringify({type:'turn.completed', usage:{input_tokens:1,cached_input_tokens:0,output_tokens:1}}));
         const timer = ${scenario === "events"} ? setInterval(event, 700) : null;
         worker.on('exit', () => { clearInterval(timer); event(); });`);
-      if (scenario === "unknown-cpu") writeFileSync(join(f.temporary, "ps"), `#!${process.execPath}\nprocess.exit(1);`, { mode: 0o755 });
+      if (scenario === "unknown-cpu") writeFileSync(join(f.temporary, process.platform === "linux" ? "getconf" : "ps"), `#!${process.execPath}\nprocess.exit(1);`, { mode: 0o755 });
       const env = { XDG_CONFIG_HOME: join(f.temporary, "xdg"), CODEX_DISPATCH_TEST_AGENT: agent, NODE_OPTIONS: `--require=${JSON.stringify(clock)}` };
       const job = f.launch(21, env);
       await f.waitFor(() => existsSync(info("worker")));
@@ -1506,7 +1536,7 @@ test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win
       const registry = readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(row => JSON.parse(row));
       const end = registry.at(-1);
       const status = f.git(["status", "--porcelain"], f.worktree);
-      const hung = scenario === "dirty" || scenario === "clean";
+      const hung = scenario === "dirty" || scenario === "clean" || scenario === "heartbeat";
       assert.equal(code, hung ? 1 : 0, job.output.stdout + job.output.stderr);
       assert.equal(summary.success, !hung);
       assert.equal(end.event, "end");
@@ -1531,9 +1561,11 @@ test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win
         if (scenario === "dirty") assert.equal(readFileSync(join(f.worktree, "unfinished.txt"), "utf8"), "中断前的内容\n");
         resumed = `\n按提示续做：\n${retry.output.stdout}${retry.output.stderr}退出码：0\n`;
       } else assert.doesNotMatch(job.output.stdout, /续做命令/);
+      if (scenario === "heartbeat") assert.ok(read(info("heart")).beats >= 3);
+      if (scenario === "short-jobs") assert.ok(read(info("jobs")).filter((job: { user: number }) => job.user > 20000).length >= 3);
       if (scenario === "busy") assert.ok(read(info("cpu")).user > 10000);
-      if (scenario === "unknown-cpu") assert.match(job.output.stdout, /无法用 ps 读取进程组与 CPU 时间/);
-      evidence(`watchdog-${scenario}.txt`, `命令：${JSON.stringify([process.execPath, cli, "dispatch", "21"])}\n${job.output.stdout}${job.output.stderr}退出码：${code}\n主调用/派发父进程 nice=${baseline}/${wrapperNice}，agent=${JSON.stringify(agentInfo)}，后代=${JSON.stringify(workerInfo)}\n${slots}git status：${status || "干净"}\n${hung ? "组长与后代均已退出（ps 无进程或僵尸）。\n" : ""}${scenario === "busy" ? `后代实际 CPU（微秒）：${JSON.stringify(read(info("cpu")))}\n` : ""}汇总：${JSON.stringify(summary)}\n全局结束记录：${JSON.stringify(end)}\n${resumed}`);
+      if (scenario === "unknown-cpu") assert.match(job.output.stdout, /无法确定 \/proc 的 CPU 滴答频率|无法用 ps 读取进程组与 CPU 时间/);
+      evidence(`watchdog-${scenario}.txt`, `命令：${JSON.stringify([process.execPath, cli, "dispatch", "21"])}\n${job.output.stdout}${job.output.stderr}退出码：${code}\n主调用/派发父进程 nice=${baseline}/${wrapperNice}，agent=${JSON.stringify(agentInfo)}，后代=${JSON.stringify(workerInfo)}\n${slots}git status：${status || "干净"}\n${hung ? "组长与后代均已退出（ps 无进程或僵尸）。\n" : ""}${scenario === "heartbeat" ? `每秒心跳（次数、累计微秒）：${JSON.stringify(read(info("heart")))}\n` : ""}${scenario === "short-jobs" ? `采样后启动并回收的短任务 CPU（微秒）：${JSON.stringify(read(info("jobs")))}\n` : ""}${scenario === "busy" ? `后代实际 CPU（微秒）：${JSON.stringify(read(info("cpu")))}\n` : ""}汇总：${JSON.stringify(summary)}\n全局结束记录：${JSON.stringify(end)}\n${resumed}`);
     } finally {
       for (const who of ["agent", "worker"]) if (existsSync(info(who))) {
         try { process.kill(read(info(who)).pid, "SIGKILL"); } catch {}
@@ -1541,6 +1573,30 @@ test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win
       await f.cleanup();
     }
   })));
+});
+
+test("工单派发收到 SIGHUP 不重排，保留 worktree 里的未提交内容", { skip: process.platform === "win32" }, async () => {
+  const f = queueFixture();
+  try {
+    const agent = join(f.temporary, "hold.cjs");
+    writeFileSync(agent, `const fs = require('node:fs');
+      if (process.argv.includes('--version')) { console.log('codex-cli fixture'); process.exit(0); }
+      process.on('SIGHUP', () => fs.appendFileSync('unfinished.txt', '收到 SIGHUP\\n'));
+      fs.writeFileSync('unfinished.txt', '中断前\\n');
+      setInterval(() => {}, 60000);`);
+    const job = f.launch(21, { CODEX_DISPATCH_TEST_AGENT: agent });
+    const file = join(f.worktree, "unfinished.txt");
+    await f.waitFor(() => existsSync(file));
+    job.child.kill("SIGHUP");
+    await f.waitFor(() => job.child.exitCode !== null);
+    assert.equal(await job.done, 1);
+    assert.equal(readFileSync(file, "utf8"), "中断前\n收到 SIGHUP\n");
+    assert.equal(f.git(["status", "--porcelain"], f.worktree), "?? unfinished.txt");
+    const rows = readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(row => row.event), ["start", "spawned", "interrupted"]);
+    assert.equal(rows.at(-1).signal, "SIGHUP");
+    evidence("dispatch-sighup.txt", job.output.stdout + job.output.stderr + JSON.stringify(rows) + "\n" + readFileSync(file, "utf8"));
+  } finally { await f.cleanup(); }
 });
 
 test("dispatch queues behind two live global runs, ignores dead records and starts when one ends", async () => {
