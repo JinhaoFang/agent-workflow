@@ -82,7 +82,7 @@ E02、E03 与观察 99—104 的额外机制修复不在本次范围，测试分
 
 ## 从 v3.1 升级到 v4
 
-1. **换安装来源**：在目标仓库根目录使用安装命令，将 tag 指定为 `workflow-v4`，`skills-lock.json` 里这两项的 `source` 会从 `JinhaoFang/video-studio` 换成本仓库，`ref` 换成 `workflow-v4`；核对锁文件里每个技能只有一条，再提交。两个技能进了 git 的仓库，先按 `setup-run-spec` 第 4 步「已经接过的仓库」退出跟踪。每台跑执行会话的机器都要重装：v3.1 不认识新配置项，也不会报错，没重装的机器会照旧按 v3.1 跑。
+1. **换安装来源**：在目标仓库根目录使用安装命令，将 tag 指定为 `workflow-v4`，`skills-lock.json` 里这两项的 `source` 会从 `JinhaoFang/video-studio` 换成本仓库，`ref` 换成 `workflow-v4`；核对锁文件里每个技能只有一条，再提交。两个技能进了 git 的仓库，先按 `setup-run-spec/existing-repo.md` 的「第三方技能进了 git」退出跟踪。每台跑执行会话的机器都要重装：v3.1 不认识新配置项，也不会报错，没重装的机器会照旧按 v3.1 跑。
 2. **配测试分层（可选）**：执行配置加 `staticCheckCommand`（lint、类型检查和护栏，不跑测试）和 `staticOnlyPaths`（按扩展名写，例如 `**/*.md`；汇报是 HTML 的，加上汇报目录下的 `*.html`）。含义见 `setup-run-spec` 的配置模板，取值用 `doctor` 核对。不配时行为和 v3.1 相同。
 3. **验证次数变了**：配了分层以后，Codex 开发时只跑相关测试和静态检查；设计负责人验收时不再跑 `verify <T>`，看 `land` 的完整验证；设计工单的 `verify` 按改动路径选层；spec 收尾的全套就是 `pr-check`。
 4. **改工程角色文档的完成标准**：配了分层的仓库，把"验证命令通过"改成"静态检查和相关测试通过，完整验证由 `land` 跑"。设计角色文档里复述思路的条目（反馈归类、执行中重新判断、写给没参加讨论的人）可以改成一行指向 `.claude/skills/run-spec/principles.md`。
