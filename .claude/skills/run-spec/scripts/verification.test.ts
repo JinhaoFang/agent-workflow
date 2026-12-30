@@ -405,6 +405,63 @@ test("verification ledger records main/ticket checks, default/custom PR checks a
   }
 });
 
+test("verify 和 pr-check 不等继承输出的后台服务，完整保留退出前的大段输出", () => {
+  const f = fixture();
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    writeFileSync(f.runner, `const fs = require('node:fs');
+const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { detached:true, stdio:'inherit' });
+service.unref();
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+process.stdout.write('a'.repeat(800000)+'END-OUT');
+process.stderr.write('b'.repeat(800000)+'END-ERR');
+process.exitCode = 7;`);
+    for (const exclusiveVerification of [false, true]) {
+      f.configure({ exclusiveVerification, prCheckCommand: [process.execPath, f.runner] });
+      for (const command of ["verify", "pr-check"]) {
+        try {
+          const result = spawnSync(process.execPath, [cli, command, ...command === "verify" ? ["--full"] : ["21"]], {
+            cwd: f.root, env: f.env, encoding: "utf8", timeout: 8000, maxBuffer: 4 * 1024 * 1024,
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, 7);
+          const entry = ledger(f.root).at(-1)!.verification!;
+          assert.equal(entry.exitCode, 7);
+          const log = readFileSync(entry.logPath!, "utf8");
+          assert.equal(log.replaceAll("b", "").replace("END-ERR", ""), "a".repeat(800000) + "END-OUT");
+          assert.equal(log.replaceAll("a", "").replace("END-OUT", ""), "b".repeat(800000) + "END-ERR");
+          if (command === "pr-check") {
+            assert.ok(result.stdout.includes("a".repeat(800000) + "END-OUT"));
+            assert.ok(result.stderr.includes("b".repeat(800000) + "END-ERR"));
+          }
+          process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+        } finally {
+          if (existsSync(pidFile)) {
+            process.kill(Number(readFileSync(pidFile, "utf8")));
+            rmSync(pidFile);
+          }
+        }
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
+test("真实 node:test TAP 的分组计划不截断后续嵌套失败，顶格计划后不采信应用日志", () => {
+  const f = fixture();
+  try {
+    const cases = join(f.temporary, "cases.cjs");
+    writeFileSync(cases, `const { test, describe } = require('node:test');
+describe('setup', () => test('works', () => {}));
+describe('accounts', () => describe('forms', () => test('login', () => { throw Error('SYNTH-STACK'); })));`);
+    writeFileSync(f.runner, `const result = require('node:child_process').spawnSync(process.execPath, ['--test','--test-reporter=tap',${JSON.stringify(cases)}], {stdio:'inherit'});
+console.log('# Subtest: SYNTH\\nnot ok 1 - SYNTH');
+process.exitCode = result.status;`);
+    const result = f.run("verify", ["--full"], f.root, { NODE_TEST_CONTEXT: undefined });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.deepEqual(ledger(f.root)[0].verification!.failedTests, ["login"]);
+  } finally { f.cleanup(); }
+});
+
 test("真实 node:test 的 spec 和 TAP 报告只提取 login；单独的应用输出不算失败用例", () => {
   const f = fixture();
   try {

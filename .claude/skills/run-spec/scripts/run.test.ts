@@ -246,6 +246,32 @@ test("run --ref 的临时目录与工单工作区同级", () => {
   } finally { f.cleanup(); }
 });
 
+test("run --ref 只在配置丢弃模式时提醒换名或换位置，截图按指令过滤", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const file = join(f.tree, "docs/agents/run-spec.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    const patterns = ["**/*.png", "!keep.png"];
+    writeFileSync(s.env.PROBE_WORKTREE, `const fs = require('node:fs'); fs.mkdirSync('out/qa', {recursive:true});
+      for (const name of ['image.png','keep.png','log.txt']) fs.writeFileSync('out/qa/'+name, 'proof');`);
+    const dispatch = () => {
+      const result = f.run(["run", "试跑", "--ref", "target", "--seat", "research"], s.env);
+      assert.equal(result.status, 0, result.stderr);
+      return f.calls("agents.jsonl").at(-1)!.prompt.split("\n").find((line: string) => line.includes("要交回的证据"));
+    };
+    writeFileSync(file, JSON.stringify({ ...config, disposableIgnored: patterns }));
+    const note = dispatch();
+    assert.match(note, /disposableIgnored.*不会带回.*换个名字或位置/);
+    for (const pattern of patterns) assert.ok(note.includes(pattern));
+    assert.doesNotMatch(note, /全部带回/);
+    assert.deepEqual(readdirSync(join(f.root, "out/qa")).sort(), ["keep.png", "log.txt"]);
+    writeFileSync(file, JSON.stringify(config));
+    assert.equal(dispatch(), "只在当前临时工作区执行；勿改主工作区或其他 worktree。指向主工作区的软链接只读：assets。要交回的证据（命令、输出、截图、复现脚本）放在当前工作区的 out/qa 下，会全部带回主工作区；源码副本、依赖和构建产物放在别处。");
+    assert.ok(existsSync(join(f.root, "out/qa/image.png")));
+  } finally { f.cleanup(); }
+});
+
 test("run --ref 归集按仓库相对的 disposableIgnored 计数并保留反选文件", () => {
   const f = fixture();
   try {

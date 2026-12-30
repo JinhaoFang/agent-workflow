@@ -2092,6 +2092,32 @@ test("批量 land：中间工单冲突，在独立工作区暂存后重跑", () 
   } finally { f.cleanup(); }
 });
 
+test("批量 land：验证失败不等继承输出的后台服务，保留日志和原分支", () => {
+  const f = batchFixture("background");
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    f.commit("result.cjs", `const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], {detached:true, stdio:'inherit'});
+service.unref();
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+module.exports = 41;`, f.tree(22));
+    const original = f.heads();
+    const result = spawnSync(process.execPath, [cli, "land", "21", "22"], {
+      cwd: f.root, env: f.env, timeout: 8000, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /result.cjs: 应返回 42/);
+    const { verification } = JSON.parse(readFileSync(f.ledger, "utf8"));
+    assert.equal(verification.exitCode, 1);
+    assert.match(readFileSync(verification.logPath, "utf8"), /result.cjs: 应返回 42/);
+    process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+    f.unchanged(original);
+  } finally {
+    if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+    f.cleanup();
+  }
+});
+
 test("批量 land：验证失败后原分支可分别合并", () => {
   const f = batchFixture("split");
   try {
