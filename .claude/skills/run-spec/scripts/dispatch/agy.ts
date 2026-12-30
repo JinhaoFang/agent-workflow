@@ -3,7 +3,7 @@
  * 在当前检出内创建短命的完整技能副本和排除清单，并验证实际可见集；
  * 启动桥仅改变发现起点，任务仍使用原仓库绝对路径，不修改共享 .agents。
  * 只读采用非破坏命令允许列表和写工具拒绝规则，没有操作系统只读沙箱。
- * 中途瞬时 API 错误若经后续 DONE 回复步恢复且终态带非空响应，只记过程并判成功。
+ * 最后一个完成的回复步和最终结果都须有正文；已恢复的中途错误只记过程，不把累计的早先发言当成交付。
  * 普通工具错误按工具结束记录供模型自行处理；命中权限拒绝规则的工具错误与 denied_actions 一律判失败。
  * TODO(design): 评估只读提示词对管道/正则竖线及多命令限制的表述是否过于保守，以及 --git-dir/--work-tree/--no-optional-locks 等前置选项白名单范围。
  */
@@ -94,20 +94,47 @@ const isDeniedToolStep = (step: Event | null | undefined): boolean =>
 const isErrorStep = (step: Event | null | undefined): boolean =>
   step?.step_type === "error_message" || step?.step_type === "error"
   || (step?.state === "ERROR" && step?.step_type !== "tool");
-const isRecoveredApiResult = (result: Event | undefined): boolean =>
-  !result?.denied_actions?.length
-  && typeof result?.response === "string" && result.response.trim().length > 0
-  && /^API error \(attempt \d+\):/i.test(String(result?.error ?? ""));
-const texts = new Map<number, string>();
-let topError = false, deniedTool = false, hadStepError = false, recoveredStep = false, lastStepError = false;
-const resetStream = () => {
-  texts.clear();
-  topError = false;
-  deniedTool = false;
-  hadStepError = false;
-  recoveredStep = false;
-  lastStepError = false;
-};
+const hasAnswer = (text: unknown): boolean => typeof text === "string" && /[\p{L}\p{N}]/u.test(text);
+class Delivery {
+  texts = new Map<number, string>();
+  lastStep?: Event;
+  lastError?: Event;
+  blocked = false;
+  result?: Event;
+
+  observe(event: Event) {
+    if (event.event === "init") {
+      this.texts.clear();
+      this.lastStep = this.lastError = this.result = undefined;
+    } else if (event.event === "error") this.blocked = true;
+    else if (event.event === "result") {
+      this.result = event.result;
+      if (this.result?.denied_actions?.length) this.blocked = true;
+    } else if (event.event === "step_update") {
+      this.result = undefined;
+      const step = this.lastStep = event.step_update;
+      if (isDeniedToolStep(step)) this.blocked = true;
+      if (isErrorStep(step)) this.lastError = step;
+      if (step?.step_type === "agent_response" && typeof step.text_delta === "string") {
+        this.texts.set(step.step_index, (this.texts.get(step.step_index) ?? "") + step.text_delta);
+      }
+    }
+  }
+
+  problem(): string | null {
+    const result = this.result, step = this.lastStep;
+    if (!result) return "agy 缺少最终结果";
+    if (result.denied_actions?.length) return `agy 权限拒绝：${JSON.stringify(result.denied_actions)}`;
+    const finalAnswer = step?.step_type === "agent_response" && step.state === "DONE"
+      && hasAnswer(this.texts.get(step.step_index)) && hasAnswer(result.response);
+    const staleApiError = finalAnswer && !this.blocked && this.lastError && result.status === "ERROR"
+      && /^API error \(attempt \d+\):/i.test(result.error) && (!this.lastError.error || this.lastError.error === result.error);
+    if (!staleApiError && (result.status !== "SUCCESS" || result.error)) return String(result.error || `agy 未正常完成：${result.status ?? "缺少状态"}`);
+    if (!finalAnswer) return isErrorStep(step) && step?.error ? String(step.error) : "agy 缺少有效的最终回答";
+    return null;
+  }
+}
+let stream = new Delivery();
 
 export const agy: Adapter = {
   id: "agy", label: "Antigravity CLI", writesReport: false,
@@ -120,7 +147,7 @@ export const agy: Adapter = {
     } catch (error) { return { installed: false, version: null, error: (error as Error).message }; }
   },
   command({ root, prompt, settings, detection, env }) {
-    resetStream();
+    stream = new Delivery();
     const launcher = detection.launcher ?? resolveLauncher(env, settings.path);
     const parent = join(root, ".codex-runs");
     mkdirSync(parent, { recursive: true });
@@ -151,8 +178,16 @@ export const agy: Adapter = {
       const probe = spawnSync(launcher.executable, [...args, "--output-format", "json", "-p", "/skills"], { cwd: directory, env, encoding: "utf8", shell: false, windowsHide: true, timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
       let result;
       try { result = JSON.parse(probe.stdout); } catch {}
-      const visible = result?.command?.data?.skills;
-      if (probe.error || probe.status !== 0 || result?.status !== "SUCCESS" || !Array.isArray(visible) || visible.some((skill: Event) => typeof skill.name !== "string" || blocked.includes(skill.name)) || expected.some(name => !visible.some((skill: Event) => skill.name === name))) throw new Error("agy 未返回保留其余技能且屏蔽 run-spec、setup-run-spec 的有效技能清单，拒绝派发");
+      if (probe.error || probe.status !== 0 || result?.status !== "SUCCESS") {
+        const diagnostic = `${probe.stderr}\n${probe.stdout}`;
+        if (/network (?:issue|is unreachable)|dial tcp|connection (?:refused|reset|timed out)|no such host|failed to connect|\b(?:ECONNREFUSED|ECONNRESET|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b|request failed:.*\bEOF\b/i.test(diagnostic)) throw new Error("agy 启动探测连不上服务，请检查网络连接后重试");
+        if (/authentication failed or timed out/i.test(diagnostic)) throw new Error("agy 启动探测身份验证失败或超时，请确认已登录；若已登录，可能连不上认证服务，请检查网络连接");
+        const reason = (probe.error as NodeJS.ErrnoException | undefined)?.code ?? probe.signal ?? `exit=${probe.status}`;
+        if (reason === "ETIMEDOUT") throw new Error("agy /skills 启动探测超时，可能连不上服务，请检查网络连接后重试");
+        throw new Error(`agy /skills 启动探测未成功（${reason}），请检查网络连接、登录状态及 CLI`);
+      }
+      const visible = result.command?.data?.skills;
+      if (!Array.isArray(visible) || visible.some((skill: Event) => typeof skill?.name !== "string" || blocked.includes(skill.name)) || expected.some(name => !visible.some((skill: Event) => skill.name === name))) throw new Error("agy 未返回保留其余技能且屏蔽 run-spec、setup-run-spec 的有效技能清单，拒绝派发");
       writeFileSync(join(directory, "visible-skills.json"), JSON.stringify(visible.map((skill: Event) => skill.name)));
       if (settings.model !== null) args.push("--model", settings.model);
       if (settings.effort !== null) args.push("--effort", settings.effort);
@@ -172,46 +207,32 @@ export const agy: Adapter = {
     let event: Event;
     try { event = JSON.parse(line); } catch { return []; }
     if (!event || typeof event !== "object") return [];
+    stream.observe(event);
     if (event.event === "dispatch") return [{ kind: "text", text: `agy 可用技能：${event.skills.join("、")}`, argv: event.argv, cwd: event.cwd, skills: event.skills }];
     if (event.event === "init") {
-      resetStream();
       const path = transcriptFor(event.conversation_id);
       return path ? [{ kind: "text", text: `agy 会话：${event.conversation_id}；记录：${path}`, session: event.conversation_id, transcript: path }] : [];
     }
     if (event.event === "result") {
       const result = event.result ?? {};
       const usage = usageOf(result.usage);
-      const recovered = !topError && !deniedTool && hadStepError && recoveredStep && !lastStepError && isRecoveredApiResult(result);
+      const problem = stream.problem();
       return [...(typeof result.response === "string" && result.response ? [{ kind: "say", text: result.response }] : []),
-        ...(recovered ? [{ kind: "text", text: `agy 中途瞬时错误已自动恢复：${result.error}` }]
-          : result.status !== "SUCCESS" || result.error || result.denied_actions?.length ? [{ kind: "error", text: String(result.error || (result.denied_actions?.length ? `agy 权限拒绝：${JSON.stringify(result.denied_actions)}` : `agy 未正常完成：${result.status ?? "缺少状态"}`)) }] : []),
+        ...(problem ? [{ kind: "error", text: problem }]
+          : stream.lastError && !stream.blocked ? [{ kind: "text", text: result.error ? `agy 中途瞬时错误已自动恢复：${result.error}` : "agy 中途步骤错误已恢复，最终回答已完成" }] : []),
         { kind: "turn", usage: { input: usage?.input ?? null, output: usage?.output ?? null } }];
     }
     if (event.event === "error") {
-      topError = true;
       return [{ kind: "error", text: String(event.error ?? event.message ?? "agy 运行失败") }];
     }
     const step = event.event === "step_update" && event.step_update && typeof event.step_update === "object" ? event.step_update : null;
     if (!step) return [];
     if (isDeniedToolStep(step)) {
-      deniedTool = true;
       return [{ kind: "error", text: `agy 权限拒绝：${toolErrorMessage(step)}` }];
     }
-    if (isErrorStep(step)) {
-      hadStepError = true;
-      recoveredStep = false;
-      lastStepError = true;
-    } else {
-      lastStepError = false;
-      if (hadStepError && step.step_type === "agent_response" && step.state === "DONE") recoveredStep = true;
-    }
+    if (isErrorStep(step)) return [{ kind: "text", text: `agy 步骤失败：${step.error ?? step.text_delta ?? step.step_type ?? "未知步骤"}` }];
     if (step.step_type === "agent_response" && typeof step.text_delta === "string") {
-      const text = (texts.get(step.step_index) ?? "") + step.text_delta;
-      texts.set(step.step_index, text);
-      return [{ kind: "say", text }];
-    }
-    if (step.step_type === "error" || (step.state === "ERROR" && step.step_type !== "tool")) {
-      return [{ kind: "error", text: String(step.error ?? step.text_delta ?? "agy 模型运行失败") }];
+      return [{ kind: "say", text: stream.texts.get(step.step_index) }];
     }
     if (step.tool_info) {
       const tool = step.tool_info;
@@ -223,22 +244,12 @@ export const agy: Adapter = {
     return [];
   },
   outcome({ code, failed, events }) {
-    const index = events.reduce((last, event, current) => event.event === "result" ? current : last, -1);
-    const result = index >= 0 ? events[index]?.result : undefined;
-    const steps = index >= 0 ? events.slice(0, index).flatMap(event => event.event === "step_update" && event.step_update && typeof event.step_update === "object" ? [event.step_update] : []) : [];
-    const denied = Boolean(result?.denied_actions?.length) || steps.some(isDeniedToolStep);
-    const lastError = steps.reduce((found, step, current) => isErrorStep(step) ? current : found, -1);
-    const clean = result?.status === "SUCCESS" && !result.error && lastError === -1;
-    const recovered = lastError >= 0
-      && steps.slice(lastError + 1).some(step => step.step_type === "agent_response" && step.state === "DONE")
-      && !isErrorStep(steps.at(-1))
-      && isRecoveredApiResult(result);
+    const delivery = new Delivery();
+    for (const event of events) delivery.observe(event);
+    const result = events.filter(event => event.event === "result").at(-1)?.result;
     const actual = actualSettings(events);
     return {
-      success: code === 0 && !failed && index >= 0 && !denied
-        && !events.some(event => event.event === "error")
-        && !events.slice(index + 1).some(event => event.event === "step_update" || event.event === "init")
-        && (clean || recovered),
+      success: code === 0 && !failed && !delivery.blocked && delivery.problem() === null,
       usage: usageOf(result?.usage),
       actualModel: actual.model, actualEffort: actual.effort,
       sessionId: actual.sessionId, sessionPath: actual.sessionPath,

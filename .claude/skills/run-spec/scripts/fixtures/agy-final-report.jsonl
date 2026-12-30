@@ -1,0 +1,7 @@
+{"event":"init","conversation_id":"agy-fixture"}
+{"event":"step_update","step_update":{"step_index":178,"state":"DONE","step_type":"agent_response","text_delta":"正在核对。"}}
+{"event":"step_update","step_update":{"step_index":257,"state":"ERROR","step_type":"agent_response"}}
+{"event":"step_update","step_update":{"step_index":258,"state":"DONE","step_type":"error_message"}}
+{"event":"step_update","step_update":{"step_index":287,"state":"ACTIVE","step_type":"agent_response","text_delta":"核对完成。"}}
+{"event":"step_update","step_update":{"step_index":287,"state":"DONE","step_type":"agent_response","text_delta":"\n"}}
+{"event":"result","result":{"status":"SUCCESS","response":"正在核对。核对完成。\n"}}
