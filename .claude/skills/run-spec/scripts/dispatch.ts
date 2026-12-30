@@ -47,6 +47,7 @@ import {
   sameDirectory,
 } from "./dispatchdock.ts";
 import { prepareInstallationSnapshot } from "./ignored-artifacts.ts";
+import { commandText } from "./dispatch/watchdog.ts";
 import { adapters, adapterFor } from "./dispatch/adapters.ts";
 import { describeSeat, frameworkSettings, resolveSeat, workTypeFromBody } from "./dispatch/settings.ts";
 import {
@@ -301,12 +302,15 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
       const result = await new Promise<{
         code: number | null;
         limited: boolean;
+        hung: boolean;
       }>((complete, reject) => {
         const child = spawn(process.execPath, args, {
           cwd: worktree,
           env,
-          stdio: ["inherit", "pipe", "pipe"],
+          stdio: ["inherit", "pipe", "pipe", "ipc"],
         });
+        let hung = false;
+        child.on("message", message => { if ((message as { type?: string })?.type === "dispatch-hung") hung = true; });
         let limited = false;
         const pipe = (
           stream: NodeJS.ReadableStream,
@@ -350,10 +354,17 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
             process.off(signal, handler);
           if (signal)
             reject(new Error("派发程序运行出错或被信号中断；worktree 已保留"));
-          else complete({ code, limited });
+          else complete({ code, limited, hung });
         });
       });
       release();
+      if (result.hung) {
+        const dirty = git(worktree, ["status", "--porcelain"]);
+        const flags = [...(dirty ? ["--resume"] : []), ...Object.entries(overrides).flatMap(([key, value]) => [`--${key}`, value]), ...(values["allow-push"] ? ["--allow-push"] : [])];
+        console.log(`worktree 已保留。续做命令（在主工作区运行）：${entry} ${commandText(["dispatch", String(ticket), ...flags])}`);
+        process.exitCode = 1;
+        return;
+      }
       if (!result.limited || result.code === 0) {
         process.exitCode = result.code ?? 2;
         return;
@@ -397,6 +408,7 @@ agents.<框架>.path/concurrency 设置可执行路径和并发；配置格式�
 补充说明支持 UTF-8 文件；非空说明先评论到工单，标题含本次记录名，
 正文保留原文；返工也评论并自动要求另起提交。无说明时不评论。
 补充说明里有引号、换行或以 - 开头时用 --note-file。
+挂住时退出 1，不自动重排；保留 worktree，按改动状态打印带或不带 --resume 的续做命令。
 --resume 在不干净的原 worktree 里续做中断的派发，保留未提交改动，不要求返工另起提交；
 worktree 不存在、干净、有活着的运行或进行中的 rebase 时拒绝并说明。
 读取工单正文和评论，父 spec 只读正文；未挂 spec 时提示 link 命令。

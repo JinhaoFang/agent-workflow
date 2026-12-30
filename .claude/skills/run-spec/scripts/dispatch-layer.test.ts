@@ -111,7 +111,9 @@ test("built-in CLI matches recorded DispatchDock arguments, stdin, records and p
     assert.deepEqual(read(".log").trim().split("\n").map(line => { const { _at, ...event } = JSON.parse(line); assert.equal(typeof _at, "number"); return event; }), sample.raw);
     assert.deepEqual(read(".events.jsonl").trim().split("\n").map(line => { const { at, ...event } = JSON.parse(line); assert.equal(typeof at, "number"); return event; }), sample.unified);
     const progress = read(".progress.log").replaceAll(f.root, "<ROOT>").split("\n").map(line => line.startsWith("=== Codex 开始") ? line.replace(/  .* ===/, "  <TIME> ===") : line.replace(/^\[[^\]]+\] /, "[<TIME>] ").replace(/用时 \d+\.\d+ 分钟/, "用时 <MINUTES> 分钟")).join("\n");
-    assert.equal(progress, sample.progress);
+    const platformWarning = process.platform === "win32" ? "当前平台不使用 POSIX 进程组和 nice；按原优先级派发，不自动结束静默派发。" : "找不到可执行的 nice；按原优先级派发。";
+    if (process.platform === "win32") assert.ok(result.stdout.includes(platformWarning));
+    assert.equal(result.stdout.includes(platformWarning) ? progress.replace(`[<TIME>] 提示：${platformWarning}\n`, "") : progress, sample.progress);
     assert.equal(read(".md"), sample.report);
     assert.equal(f.summary().actualModel, "actual-model");
     assert.equal(f.summary().actualEffort, "high");

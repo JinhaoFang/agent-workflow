@@ -23,7 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { getPriority, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
@@ -1439,6 +1439,109 @@ if (process.env.HOLD_DISPATCH) {
     },
   };
 };
+
+test("派发挂住保护从工单 CLI 驱动", { skip: process.platform === "win32", concurrency: true }, async t => {
+  await Promise.all((["dirty", "clean", "busy", "events", "unknown-cpu"] as const).map(scenario => t.test(scenario, async () => {
+    const f = queueFixture();
+    const clock = join(f.temporary, "short-clock.cjs");
+    const agent = join(f.temporary, "agent.cjs");
+    const worker = join(f.temporary, "worker.cjs");
+    const info = (who: string) => join(f.home, `${who}.json`);
+    const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+    const baseline = getPriority();
+    try {
+      writeFileSync(clock, `if (process.argv[1]?.endsWith('dispatch-task.ts')) {
+        const schedule = global.setTimeout;
+        global.setTimeout = (fn, ms, ...args) => schedule(fn, ms >= 60000 ? Math.max(350, ms / 1650) : ms, ...args);
+      }`);
+      const identify = `const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+        const save = (name, data) => fs.writeFileSync(path.join(process.env.CODEX_DISPATCH_HOME, name + '.json'), JSON.stringify(data));
+        const identity = {pid:process.pid, nice:os.getPriority()};`;
+      writeFileSync(worker, `${identify}
+        save('worker', identity);
+        if (${scenario === "busy"}) {
+          const start = process.cpuUsage(), deadline = Date.now() + 4600;
+          const sleeper = new Int32Array(new SharedArrayBuffer(4));
+          while (Date.now() < deadline) {
+            const until = Date.now() + 16;
+            while (Date.now() < until) Math.sqrt(Date.now());
+            Atomics.wait(sleeper, 0, 0, 45);
+          }
+          save('cpu', process.cpuUsage(start));
+        } else if (${scenario === "dirty" || scenario === "clean"}) setInterval(() => {}, 60000);
+        else setTimeout(() => {}, 4600);`);
+      writeFileSync(agent, `${identify}
+        if (process.argv.includes('--version')) { console.log('codex-cli fixture'); process.exit(0); }
+        fs.readFileSync(0, 'utf8');
+        save('agent', identity);
+        if (${scenario === "dirty"}) {
+          fs.writeFileSync('unfinished.txt', '中断前的内容\\n');
+          console.log(JSON.stringify({type:'error', message:'Concurrency limit exceeded'}));
+        }
+        const worker = require('node:child_process').spawn(process.execPath, [${JSON.stringify(worker)}], {stdio:${JSON.stringify(scenario === "clean" ? "inherit" : "ignore")}});
+        if (${scenario === "clean"}) { worker.unref(); process.exit(0); }
+        const event = () => console.log(JSON.stringify({type:'turn.completed', usage:{input_tokens:1,cached_input_tokens:0,output_tokens:1}}));
+        const timer = ${scenario === "events"} ? setInterval(event, 700) : null;
+        worker.on('exit', () => { clearInterval(timer); event(); });`);
+      if (scenario === "unknown-cpu") writeFileSync(join(f.temporary, "ps"), `#!${process.execPath}\nprocess.exit(1);`, { mode: 0o755 });
+      const env = { XDG_CONFIG_HOME: join(f.temporary, "xdg"), CODEX_DISPATCH_TEST_AGENT: agent, NODE_OPTIONS: `--require=${JSON.stringify(clock)}` };
+      const job = f.launch(21, env);
+      await f.waitFor(() => existsSync(info("worker")));
+      const wrapperNice = getPriority(job.child.pid!);
+      assert.equal(wrapperNice, baseline);
+      const agentInfo = read(info("agent")), workerInfo = read(info("worker"));
+      assert.equal(agentInfo.nice, Math.min(19, baseline + 5));
+      assert.equal(workerInfo.nice, agentInfo.nice);
+      let slots = "";
+      if (scenario === "busy") {
+        await new Promise(resolve => setTimeout(resolve, 1150));
+        const result = spawnSync(process.execPath, [cli, "slots"], { cwd: f.root, encoding: "utf8", env: { ...process.env, ...env, CODEX_DISPATCH_HOME: f.home } });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /名字：gh-21.*事件静默：0 分 [1-9]\d* 秒/);
+        slots = result.stdout;
+      }
+      await f.waitFor(() => job.child.exitCode !== null);
+      const code = await job.done;
+      const summary = read(join(f.worktree, ".codex-runs/gh-21.json"));
+      const registry = readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(row => JSON.parse(row));
+      const end = registry.at(-1);
+      const status = f.git(["status", "--porcelain"], f.worktree);
+      const hung = scenario === "dirty" || scenario === "clean";
+      assert.equal(code, hung ? 1 : 0, job.output.stdout + job.output.stderr);
+      assert.equal(summary.success, !hung);
+      assert.equal(end.event, "end");
+      assert.equal(end.success, !hung);
+      assert.equal(summary.failureReason, hung ? "hung" : undefined);
+      assert.equal(end.failureReason, summary.failureReason);
+      assert.equal(registry.filter(row => row.event === "start").length, 1);
+      assert.equal(status, scenario === "dirty" ? "?? unfinished.txt" : "");
+      if (scenario === "dirty") assert.equal(readFileSync(join(f.worktree, "unfinished.txt"), "utf8"), "中断前的内容\n");
+      let resumed = "";
+      if (hung) {
+        assert.match(job.output.stdout, /出错：派发挂住/);
+        assert.ok(job.output.stdout.includes(`tickets.ts dispatch 21${scenario === "dirty" ? " --resume" : ""}\n`), job.output.stdout);
+        for (const { pid } of [agentInfo, workerInfo]) {
+          const state = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+          assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), `PID ${pid} 仍存活：${state.stdout}`);
+        }
+        const retry = f.launch(21, { XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }, [], scenario === "dirty" ? ["--resume"] : []);
+        await f.waitFor(() => retry.child.exitCode !== null);
+        assert.equal(await retry.done, 0, retry.output.stdout + retry.output.stderr);
+        assert.equal(read(join(f.worktree, ".codex-runs/gh-21-2.json")).success, true);
+        if (scenario === "dirty") assert.equal(readFileSync(join(f.worktree, "unfinished.txt"), "utf8"), "中断前的内容\n");
+        resumed = `\n按提示续做：\n${retry.output.stdout}${retry.output.stderr}退出码：0\n`;
+      } else assert.doesNotMatch(job.output.stdout, /续做命令/);
+      if (scenario === "busy") assert.ok(read(info("cpu")).user > 10000);
+      if (scenario === "unknown-cpu") assert.match(job.output.stdout, /无法用 ps 读取进程组与 CPU 时间/);
+      evidence(`watchdog-${scenario}.txt`, `命令：${JSON.stringify([process.execPath, cli, "dispatch", "21"])}\n${job.output.stdout}${job.output.stderr}退出码：${code}\n主调用/派发父进程 nice=${baseline}/${wrapperNice}，agent=${JSON.stringify(agentInfo)}，后代=${JSON.stringify(workerInfo)}\n${slots}git status：${status || "干净"}\n${hung ? "组长与后代均已退出（ps 无进程或僵尸）。\n" : ""}${scenario === "busy" ? `后代实际 CPU（微秒）：${JSON.stringify(read(info("cpu")))}\n` : ""}汇总：${JSON.stringify(summary)}\n全局结束记录：${JSON.stringify(end)}\n${resumed}`);
+    } finally {
+      for (const who of ["agent", "worker"]) if (existsSync(info(who))) {
+        try { process.kill(read(info(who)).pid, "SIGKILL"); } catch {}
+      }
+      await f.cleanup();
+    }
+  })));
+});
 
 test("dispatch queues behind two live global runs, ignores dead records and starts when one ends", async () => {
   const f = queueFixture();

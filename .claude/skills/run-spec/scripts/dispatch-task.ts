@@ -19,6 +19,7 @@ codexSandbox 可省略；未配置时工程权限须由仓库或用户 seats.eng
 Claude 使用 stream-json；只读为 plan 加 Read/Glob/Grep/Bash/Skill，可写为 acceptEdits，完全为 bypassPermissions。
 Claude 权限模式没有操作系统沙箱；无人值守的权限提示自动拒绝，关闭 MCP、会话持久化、hooks 和自动记忆。
 Claude 用 skillOverrides 按名称关闭两项项目技能；实际模型取响应，用量取最终 result，实际强度未知时记 null。
+静默派发的挂住判定、进程组与较低 CPU 优先级见 dispatch/README.md「挂住和优先级」；挂住时退出 1 并提示续做命令。
 记录：.progress.log、.log、.events.jsonl、.md 及新增同名 .json（成败、用量、实际模型/强度）。
 pi 使用 --mode json，模型写提供商/模型；effort 传 --thinking，实际降档另记。
 pi 会话位于 .codex-runs/<记录名>.pi-sessions/；完整消息取 message_end，缺 agent_settled 判失败。
@@ -37,7 +38,9 @@ agy 终态须 result.status 为 SUCCESS、无模型错误、无工具权限拒�
 --help 显示帮助并退出 0；参数和运行错误以「出错：」开头，退出 2。`;
 try {
   if (process.argv.slice(2).includes("--help")) console.log(help);
-  else process.exitCode = await run(process.argv.slice(2));
+  else process.exitCode = await run(process.argv.slice(2), process.cwd(), {
+    onHung: process.send ? () => process.send!({ type: "dispatch-hung" }) : undefined,
+  });
 } catch (error) {
   console.error(`出错：${(error as Error).message}`);
   process.exitCode = 2;
