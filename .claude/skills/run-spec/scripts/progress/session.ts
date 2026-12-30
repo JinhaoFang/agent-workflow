@@ -8,6 +8,7 @@ type Question = { q: string; opts: [string, string, boolean][] };
 type Session = {
   at: number;
   state: "running" | "idle" | "waiting" | "off";
+  inferred?: boolean;
   questions: Question[];
   model: string;
   effort: string;
@@ -35,12 +36,11 @@ const ordinary = (s: string) => {
     .split(/\r?\n\s*\r?\n/)
     .at(-1)
     ?.trim();
-  return last &&
-    /[？?]\s*$|请(?:你)?(?:确认|决定|选择)|等你(?:确认|决定|回复)|please (?:confirm|choose|decide)/i.test(
-      last,
-    )
-    ? [{ q: last, opts: [] }]
-    : [];
+  if (!last || /[\r\n]|无需|不必|不用(?:你|回复|操作)|已(?:经)?(?:完成|更正|解决)/.test(last))
+    return [];
+  const direct = /^(?:是否|要不要|能否|可以|需要|你|您|请问|请你?确认|选哪个|哪一|怎么|如何|继续|(?:can|could|would|do|should|which|what)\b)[^。！？?!]*[？?]$/i;
+  const request = /^(?:请你?(?:确认|决定|选择)|等你(?:确认|决定|回复)|please (?:confirm|choose|decide))[。.!！]?$/i;
+  return direct.test(last) || request.test(last) ? [{ q: last, opts: [] }] : [];
 };
 function sessionFile(root: string, id: string, codex: boolean) {
   if (!/^[\w-]{1,128}$/.test(id)) return "";
@@ -79,8 +79,9 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
   let meta = !codex,
     final = "";
   let questionCall: string | undefined;
-  const update = (state: Session["state"], at: number, qs: Question[] = []) => {
+  const update = (state: Session["state"], at: number, qs: Question[] = [], inferred = false) => {
     if (state !== "waiting") questionCall = undefined;
+    s.inferred = inferred;
     s.state = state;
     s.at = at;
     s.questions = qs;
@@ -109,7 +110,7 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
             ? p.last_agent_message
             : final,
         );
-        update(qs.length ? "waiting" : "idle", at, qs);
+        update(qs.length ? "waiting" : "idle", at, qs, !!qs.length);
         final = "";
       }
       if (
@@ -219,7 +220,7 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
             .map((b: Row) => b.text)
             .join("\n\n"),
         );
-        update(q.length ? "waiting" : "idle", at, q);
+        update(q.length ? "waiting" : "idle", at, q, !!q.length);
       } else update("running", at);
     }
   }

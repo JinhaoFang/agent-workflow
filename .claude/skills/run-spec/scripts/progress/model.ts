@@ -17,6 +17,7 @@ import { mainSession } from "./session.ts";
 import {
   boundNames,
   catalog,
+  integrationCommits,
   tickets,
   registry,
   pullRequest,
@@ -257,14 +258,25 @@ export async function dashboard(selected: string | null) {
         });
     }
   }
+  const commits = await integrationCommits(p).catch(() => {
+    missing.push(`${basename(p.root)} 集成分支提交`);
+    return null;
+  });
   for (const i of issues) {
     const ds = runs.filter((r) => new RegExp(`^gh-${i.n}(?:-|$)`).test(r.name)),
       g: Row[] = ds.map((r) => segment(r, "d")),
       latest = g.at(-1),
-      state = i.x ? "done" : latest ? "run" : "wait",
-      pending = state === "run" && !ds.some((r) => r.live)
+      changes = latest ? [] : commits?.get(i.n) ?? [],
+      inferred = !i.x && changes.length > 0,
+      state = i.x ? "done" : latest || inferred ? "run" : "wait",
+      pending = !i.x && latest && !ds.some((r) => r.live)
         ? latest?.ok ? "accept" : "resume"
         : undefined;
+    for (const { t, title } of changes) {
+      startTimes.push(t);
+      observed.push(t);
+      g.push({ k: "d", s: t, e: t, ok: true, label: `集成分支提交 ${title}` });
+    }
     for (const [idx, r] of ds.entries()) {
       const d = g[idx];
       if (!r.live)
@@ -324,7 +336,7 @@ export async function dashboard(selected: string | null) {
       startTimes.push(i.x);
       ev.push({ t: i.x, k: "merge", w: "已关闭", n: i.n, name: i.t });
     }
-    const item = { n: i.n, t: i.t, s: state, pending };
+    const item = { n: i.n, t: i.t, s: state, pending, inferred };
     (
       groups.find((k) => !stages.length || k.name === i.stage)?.items ?? base
     ).push(item);
@@ -344,7 +356,7 @@ export async function dashboard(selected: string | null) {
       issues.length && done === issues.length
         ? Math.max(...issues.map((i) => i.x))
         : 0;
-  const last = trials.at(-1),
+  const last = trials.filter((r) => r.r).at(-1) ?? trials.at(-1),
     completed = trials.filter((r) => !r.r).at(-1),
     mark = /^走到[：:][ \t]*(.+?)\s*$/m
       .exec(completed?.report || "")?.[1]
@@ -407,6 +419,7 @@ export async function dashboard(selected: string | null) {
     trials: walk ? 0 : trials.length,
     silent,
     questions: session?.questions || [],
+    inferredQuestion: session?.inferred,
     since: session?.at,
     off: session?.state === "off" ? session.at : null,
     miss: stale,

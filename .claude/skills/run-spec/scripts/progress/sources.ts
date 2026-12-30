@@ -270,6 +270,26 @@ export async function catalog(records: Row[]) {
   ).flat();
   return { projects: projects.sort((a, b) => b.created - a.created), missing };
 }
+export async function integrationCommits(p: Project) {
+  const byTicket = new Map<number, { t: number; title: string }[]>();
+  if (!p.branch) return byTicket;
+  const { stdout } = await exec("git", [
+    "log", "-z", `--since=@${Math.floor(p.created)}`,
+    "--format=%ct%x00%h%x00%s%x00%(trailers:key=Refs,valueonly,separator=%x2c)",
+    `refs/heads/${p.branch}`, "--",
+  ], { cwd: p.root, timeout: 12000, maxBuffer: 16 * 1024 * 1024 });
+  const fields = stdout.split("\0");
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const [at, hash, subject, refs] = fields.slice(i, i + 4);
+    for (const ref of new Set(refs.split(","))) {
+      if (!/^#\d+$/.test(ref)) continue;
+      const n = Number(ref.slice(1)), rows = byTicket.get(n) ?? [];
+      rows.push({ t: Number(at), title: `${hash} ${subject}` });
+      byTicket.set(n, rows);
+    }
+  }
+  return byTicket;
+}
 export async function tickets(p: Project) {
   return cached(p.id + "/issues", async () => {
     const children: Row[] = [];

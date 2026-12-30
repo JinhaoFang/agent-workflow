@@ -53,15 +53,17 @@ function title() {
   const stuck = s.run.filter((r) => quiet(r.n));
   if (stuck.length) return `${stuck.length} 个派发卡住了，其余照常`;
   if (!s.run.length && (s.rev || s.walk?.on))
-    return "这一批做完了，正在试跑和审查";
+    return `这一批做完了，正在${[s.walk?.on && "试跑", s.rev && "审查"].filter(Boolean).join("和")}`;
   return "正常推进，没有等你的事";
 }
 function doing() {
   const items = s.stages.flatMap((g) => g.items).concat(s.base),
+    inferred = items.filter((i) => i.inferred).length,
     waiting = items.filter((i) => i.pending === "accept").length,
     interrupted = items.filter((i) => i.pending === "resume").length;
   return [
-    s.run.length ? `${s.run.length} 张在做` : "",
+    s.run.length + inferred ? `${s.run.length + inferred} 张在做` : "",
+    inferred ? `${inferred} 张按集成分支提交推断` : "",
     waiting ? `${waiting} 张等验收` : "",
     interrupted ? `${interrupted} 张中断，要接着做` : "",
     s.walk?.on ? "正在试跑" : "",
@@ -120,7 +122,7 @@ const asks = () =>
   s.questions
     .map(
       (q) =>
-        `<div class="askc"><div><h3>${e(q.q)}</h3><p class="m n" style="margin-top:8px;font-size:14px">已经等了 ${du(s.t - s.since)}。到会话里回答。</p></div><div>${opts(q)}</div></div>`,
+        `<div class="askc"><div><h3>${e(q.q)}</h3><p class="m n" style="margin-top:8px;font-size:14px">${s.inferredQuestion ? "根据主会话末段推断。" : ""}已经等了 ${du(s.t - s.since)}。到会话里回答。</p></div><div>${opts(q)}</div></div>`,
     )
     .join("");
 const walk = () => {
@@ -129,7 +131,7 @@ const walk = () => {
     return s.trials
       ? `<b>试跑过 ${s.trials} 次</b>，报告里没写走到哪一段，先不算走通。`
       : s.start
-        ? "<b>还没有用真实数据走过。</b>"
+        ? "<b>没有找到试跑记录。</b>"
         : "第一批合并后，会先用真实数据走一遍。";
   if (w.on) return `<b>正在用真实数据走</b>，${hm(w.t)} 开始。`;
   return `<b>${day(w.t)} ${hm(w.t)}，${w.n === s.stages.length ? "用真实数据从头走到了尾。" : `用真实数据走到「${e(s.stages[w.n - 1].name)}」。`}</b>${e(w.note)}`;
@@ -141,7 +143,8 @@ function cell(i) {
       i.t +
         "：" +
         { run: "在做", wait: "没开始", stuck: "卡住", done: "做完",
-          accept: "做完了，等验收", resume: "中断，要接着做" }[i.pending || cls],
+          accept: "做完了，等验收", resume: "中断，要接着做" }[i.pending || cls] +
+        (i.inferred ? "（按集成分支提交推断）" : ""),
     );
   return `<button class="tk ${cls}" data-t="${i.n}" data-tip="${tip}" aria-label="${tip}"></button>`;
 }
@@ -159,7 +162,7 @@ function stage(g, j) {
     pct = g.items.length ? (100 * n) / g.items.length : 0,
     on = s.walk && j < s.walk.n,
     stop = s.walk && j === s.walk.n;
-  return `<div class="st ${on ? "walked" : ""} ${stop && !s.walk.on ? "halt" : ""}">${stop ? `<span class="hl ${s.walk.on ? "now" : ""}">${s.walk.on ? "试跑正走到这里" : "上次试跑停在这里"}</span>` : ""}<div class="line" style="--h:${pct}%"><i style="width:${pct}%"></i></div><i class="kn" data-tip="${on ? "真实数据走通过" : "真实数据还没走通"}">${on ? "✓" : ""}</i><h2>${e(g.name)}</h2><div class="cnt n">${n} / ${g.items.length} 张</div><div class="ticks">${g.items.map(cell).join("")}</div>${jobs(g.items)}</div>`;
+  return `<div class="st ${on ? "walked" : ""} ${stop && !s.walk.on ? "halt" : ""}">${stop ? `<span class="hl ${s.walk.on ? "now" : ""}">${s.walk.on ? "试跑正走到这里" : "上次试跑停在这里"}</span>` : ""}<div class="line" style="--h:${pct}%"><i style="width:${pct}%"></i></div><i class="kn" data-tip="${on ? "真实数据走通过" : "未找到走通记录"}">${on ? "✓" : ""}</i><h2>${e(g.name)}</h2><div class="cnt n">${n} / ${g.items.length} 张</div><div class="ticks">${g.items.map(cell).join("")}</div>${jobs(g.items)}</div>`;
 }
 const legend = `<div class="lg" aria-label="图例"><span>每个方块是一张工单</span>${[
   ["", "没开始"],
@@ -219,6 +222,8 @@ function timeline() {
     const a = Math.max(g.s, from),
       q = g.k === "d" && g.r && quiet(n),
       z = q ? Math.max(a, s.silent[n]) : g.e;
+    if (g.k === "d" && g.label)
+      return `<i class="sg d" style="left:${x(a)}px;width:3px" data-tip="${hm(g.s)} ${e(g.label)}"></i>`;
     return `<i class="sg ${g.k} ${g.ok ? "" : "bad"} ${g.r ? "live" : ""}" style="left:${x(a)}px;width:${Math.max(3, ((z - a) * px) / 3600)}px" data-tip="${e(g.label || { d: "开发", v: "合并前检查", r: "审查" }[g.k])} ${du(g.e - g.s)}，${hm(g.s)} 开始${g.ok ? "" : "，没通过"}"></i>${q ? `<i class="sg quiet" style="left:${x(z)}px;width:${Math.max(0, ((g.e - z) * px) / 3600)}px" data-tip="${du(q)}没有新动静"></i>` : ""}`;
   };
   const step =
@@ -304,6 +309,10 @@ function detail(n) {
     ev = [];
   let attempt = 0;
   for (const g of l.g) {
+    if (g.k === "d" && g.label) {
+      ev.push([g.s, g.label, ""]);
+      continue;
+    }
     ev.push([
       g.s,
       g.k === "d" ? `第 ${++attempt} 次派给 ${g.a}` : "开始合并前检查",

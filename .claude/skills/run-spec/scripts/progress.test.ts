@@ -323,8 +323,8 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
     assert.equal(changed.walk, null);
     assert.equal(changed.trials, 1);
     const script = await (await fetch(url + "page.js")).text();
-    const render = async (timeline = false) => {
-      const html = await shell(aid);
+    const render = async (timeline = false, id = aid, ticket = "11") => {
+      const html = await shell(id);
       const listeners = new Map<string, (...args: any[]) => Promise<void>>();
       const app = { innerHTML: "" }, content = { innerHTML: "" };
       let open = false, requests = 0, y = 80;
@@ -344,14 +344,14 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
         querySelector: (q: string) => nodes[q],
       };
       runInNewContext(script, {
-        document, location: { search: `?project=${aid}&v=${timeline ? "B" : "C"}&h=24` },
+        document, location: { search: `?project=${id}&v=${timeline ? "B" : "C"}&h=24` },
         URLSearchParams, innerWidth: 900, scrollY: y,
         scrollTo: (_: number, top: number) => { y = top; },
         addEventListener() {},
         setInterval(fn: () => Promise<void>, ms: number) { listeners.set(String(ms), fn); },
         fetch(path: string) { requests++; return fetch(new URL(path, url)); },
       });
-      await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: "11" } }) } });
+      await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: ticket } }) } });
       return { app, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
     };
     await t.test("验收评论显示标题、条目和正文，转义 HTML", async () => {
@@ -395,6 +395,103 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
       assert.match(app.innerHTML, /1 张等验收，1 张中断，要接着做/);
       assert.match(app.innerHTML, /data-tip="工单 11：做完了，等验收"/);
       assert.match(app.innerHTML, /data-tip="工单 13：中断，要接着做"/);
+    });
+    await t.test("#406 旧验收有真实数据但没有试跑记录，不下没走过的结论", async () => {
+      const accepted = issue(421, "", true);
+      accepted.title = "用 HiESD 走完整条线，验收 P1A";
+      accepted.comments.nodes.push({ body: "## 验收：通过\n- 验证：- 全程在网页完成，没有改数据库。按 `datasets/hiesd/splits/v1/` 划分，93 张切片、43 位患者；冻结 80 张，训练 31 位 64 张，测试 10 位 16 张。" });
+      save(join(roots[1], "github.json"), { spec, body: "", children: [accepted] });
+      appendFileSync(codex, event("event_msg", { type: "task_complete", last_agent_message: "已完成。" }));
+      await page(bid);
+      const { app, drawer } = await render(false, bid, "421");
+      assert.match(drawer.innerHTML, /93 张切片/);
+      assert.match(app.innerHTML, /没有找到试跑记录/);
+      assert.doesNotMatch(app.innerHTML, /还没有用真实数据走过|真实数据还没走通/);
+    });
+    await t.test("#85 设计工单无派发，按集成分支尾注显示进度和提交", async () => {
+      const cwd = roots[1];
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+      const commit = (subject: string, n: number) => {
+        git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", subject, "-m", `Refs: #${n}\nRole: design`);
+        return git("rev-parse", "--short", "HEAD");
+      };
+      commit("docs(research): 记录技能套件和测试的对照实验", 100);
+      const first = commit("feat(ui-design): 新技能，界面设计的判断", 104);
+      const second = commit("docs(repo): 升级说明写明第 6 步在哪", 104);
+      commit("已有派发的工单", 11);
+      git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-q", "--allow-empty", "-m", "不是本仓工单", "-m", "Refs: X101");
+      git("switch", "-qc", "ticket/999");
+      commit("尚未集成", 101);
+      const children = [issue(100), issue(104), issue(101)];
+      children[0].title = "技能套件调研和对照实验";
+      children[1].title = "新技能 ui-design：界面设计的判断";
+      save(join(cwd, "github.json"), { spec, body: "", children });
+      const result = await page(bid);
+      assert.deepEqual(result.stages[0].items.map((i: { s: string }) => i.s), ["run", "run", "wait"]);
+      assert.deepEqual(result.next.map((i: { n: number }) => i.n), [101]);
+      const { app, drawer } = await render(false, bid, "104");
+      assert.match(app.innerHTML, /2 张在做，2 张按集成分支提交推断/);
+      assert.doesNotMatch(app.innerHTML, /等验收|中断，要接着做/);
+      assert.ok(drawer.innerHTML.includes(`${first} feat(ui-design): 新技能`));
+      assert.ok(drawer.innerHTML.includes(`${second} docs(repo): 升级说明`));
+      assert.doesNotMatch(drawer.innerHTML, /还没开工|对照实验|尚未集成|派给/);
+      assert.match((await render(true, bid, "104")).app.innerHTML, /集成分支提交 .*新技能/);
+      children[0] = issue(100, "", true);
+      children.push(issue(11));
+      save(join(cwd, "github.json"), { spec, body: "", children });
+      await page(bid);
+      const mixed = await render(false, bid);
+      assert.match(mixed.app.innerHTML, /2 张在做，1 张按集成分支提交推断/);
+      assert.doesNotMatch(mixed.drawer.innerHTML, /集成分支提交/);
+      children[1] = issue(104, "", true);
+      save(join(cwd, "github.json"), { spec, body: "", children });
+      assert.equal((await page(bid)).stages[0].items[1].s, "done");
+    });
+    await t.test("#85 17:50 审查结束，18:01 只写正在试跑；反过来只写审查", async () => {
+      const replay = (name: string, workType: string) => line({
+        v: 1, event: "start", id: name, name, repo: roots[0], pid: process.pid,
+        dispatcher: { host: "claude-code", session: "main-0" },
+        started: Date.parse("2026-12-30T17:49:05+08:00"), workType, seat: "review",
+      });
+      const finish = (name: string) => save(join(dir, name + ".json"), {
+        started: Date.parse("2026-12-30T17:42:02+08:00"), at: Date.parse("2026-12-30T17:50:15+08:00"), success: true,
+      });
+      finish("review-7-b");
+      save(join(dir, "run-trial.md"), "走到：领用\n");
+      await page(aid);
+      assert.match((await render()).app.innerHTML, /class="st\s+halt"[^>]*><span class="hl ">上次试跑停在这里/);
+      appendFileSync(join(dispatch, "runs.jsonl"), replay("review-7-trial", "试跑"));
+      const heading = async () => {
+        await page(aid);
+        return /<h1>(.*?)<\/h1>/.exec((await render()).app.innerHTML)?.[1];
+      };
+      assert.equal(await heading(), "这一批做完了，正在试跑");
+      assert.match((await render()).app.innerHTML, /class="hl now">试跑正走到这里/);
+      appendFileSync(join(dispatch, "runs.jsonl"), replay("review-7-c", "审查"));
+      assert.equal(await heading(), "这一批做完了，正在试跑和审查");
+      finish("review-7-trial");
+      assert.equal(await heading(), "这一批做完了，正在审查");
+    });
+    await t.test("Claude 普通回复引用按钮文案不是待答问题，只投影末段直接提问", async () => {
+      const reply = async (text: string) => {
+        appendFileSync(claude, assistant({ stop_reason: "end_turn", content: [
+          { type: "thinking", thinking: "禁止泄露" }, { type: "text", text },
+        ] }));
+        const result = await page(aid);
+        assert.doesNotMatch(await shell(aid), /SYNTH-|禁止泄露/);
+        return result.questions;
+      };
+      assert.deepEqual(await reply("修复已完成。\n\n工单 SYNTH-547 的错误是按钮误写成“请确认”，已更正，无需操作。"), []);
+      assert.doesNotMatch((await render()).app.innerHTML, /件事等你决定/);
+      assert.deepEqual(await reply("是否继续？已完成，无需操作。"), []);
+      assert.deepEqual(await reply("你已完成的任务还需要重复操作吗？"), []);
+      assert.deepEqual(await reply("已完成。"), []);
+      assert.deepEqual(await reply("“请确认”"), []);
+      assert.deepEqual(await reply("请确认的事项已经完成。"), []);
+      assert.deepEqual(await reply("内部备注：SYNTH-PRIVATE。\n\n是否继续？"), [{ q: "是否继续？", opts: [] }]);
+      const { app } = await render();
+      assert.match(app.innerHTML, /有 1 件事等你决定/);
+      assert.match(app.innerHTML, /根据主会话末段推断/);
     });
     await t.test("常驻期间页面和采集代码升级，工作区消失后读取主仓安装", async () => {
       const scriptPath = join(install, "progress/page.js"),
