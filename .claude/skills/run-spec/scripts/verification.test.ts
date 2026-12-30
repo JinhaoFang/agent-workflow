@@ -446,6 +446,85 @@ process.exitCode = 7;`);
   } finally { f.cleanup(); }
 });
 
+for (const background of [false, true]) {
+  test(`pr-check 退出后读端暂停 400ms 仍记录完整失败摘要（${background ? "有" : "无"}后台服务）`, () => {
+    const f = fixture();
+    const preload = join(f.temporary, "slow-reader.mjs");
+    const pidFile = join(f.temporary, "service.pid");
+    try {
+      f.configure({ prCheckCommand: [process.execPath, f.runner] });
+      writeFileSync(preload, `import { ChildProcess } from 'node:child_process';
+const spawn = ChildProcess.prototype.spawn;
+ChildProcess.prototype.spawn = function(options) {
+  const result = spawn.call(this, options);
+  if (this.spawnargs.includes(${JSON.stringify(f.runner)}) && this.stdout) {
+    const reader = this.stdout;
+    reader.pause();
+    const resume = reader.resume;
+    reader.resume = () => reader;
+    this.once('exit', () => setTimeout(() => {
+      console.error('reader resumed');
+      reader.resume = resume;
+      reader.resume();
+    }, 400));
+  }
+  return result;
+};`);
+      writeFileSync(f.runner, `if (${background}) {
+  const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { detached:true, stdio:'inherit' });
+  service.unref();
+  require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+} else {
+  require('node:fs').closeSync(2);
+  setTimeout(() => {}, 150);
+}
+process.stdout.write('x'.repeat(48000) + 'FAIL: last case');
+process.exitCode = 7;`);
+      const result = spawnSync(process.execPath, [cli, "pr-check", "21"], {
+        cwd: f.root, env: { ...f.env, NODE_OPTIONS: `--import=${JSON.stringify(preload)}` },
+        timeout: 4000, encoding: "utf8",
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 7);
+      const log = readFileSync(ledger(f.root).at(-1)!.verification!.logPath!, "utf8");
+      assert.equal(log.length, 48000 + "FAIL: last case".length);
+      assert.match(result.stderr, /reader resumed/);
+      assert.ok(log === "x".repeat(48000) + "FAIL: last case");
+    } finally {
+      if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+      f.cleanup();
+    }
+  });
+}
+
+test("pr-check 后台持续输出会延长排空等待，但不会无限等下去", () => {
+  const f = fixture();
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    f.configure({ prCheckCommand: [process.execPath, f.runner] });
+    const service = `let tick = 0;
+setInterval(() => console.log('tick-' + ++tick), 200);
+setTimeout(() => process.exit(), 15000);`;
+    writeFileSync(f.runner, `const service = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(service)}], { detached:true, stdio:'inherit' });
+service.unref();
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+process.exitCode = 7;`);
+    const result = spawnSync(process.execPath, [cli, "pr-check", "21"], {
+      cwd: f.root, env: f.env, timeout: 9000, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 7);
+    const log = readFileSync(ledger(f.root).at(-1)!.verification!.logPath!, "utf8");
+    assert.match(log, /tick-10\b/);
+  } finally {
+    if (existsSync(pidFile)) {
+      try { process.kill(Number(readFileSync(pidFile, "utf8"))); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    f.cleanup();
+  }
+});
+
 test("真实 node:test TAP 的分组计划不截断后续嵌套失败，顶格计划后不采信应用日志", () => {
   const f = fixture();
   try {
