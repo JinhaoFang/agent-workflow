@@ -41,9 +41,9 @@ v3.1 及以前的版本发布在 `JinhaoFang/video-studio`，同名 tag 两边�
 ## 从 v7 升级到 v8
 
 1. **重装**：在目标仓库根目录运行上面的安装命令，跑 `doctor`，全部通过后提交 `skills-lock.json` 里变了的两项。在 worktree 里装的，合并后在跑执行会话的主工作区也装一次。
-2. **登记「试跑」**：`docs/agents/run-spec.json` 的 `workTypes` 加一项 `"试跑": "以使用者的身份从真实入口走目标场景"`。`doctor` 会提示怎么加；不加时，第 6 步的试跑命令会以"词表里没有"退出 2，其余照常。
+2. **登记「试跑」**：`docs/agents/run-spec.json` 的 `workTypes` 加一项 `"试跑": "以使用者的身份从真实入口走目标场景"`。`doctor` 会提示怎么加；不加时，`run-spec/SKILL.md` 第 6 步的试跑命令会以"词表里没有"退出 2，其余照常。
 3. **选试跑用的框架和模型**：个人 `~/.config/agent-workflow/seats.json` 的 `seats.research` 加一档 `"试跑"`，写法见 `setup-run-spec` 的 `seats.md`，权限要能运行程序（`full`）。不加时用调研席位的默认档；默认档是只读的话，试跑跑不起来。这份文件几个仓库共用，还在 v7 的仓库不受影响。
-4. **审查席位要能运行代码**：第 6 步的命令带 `--permission full`，不用改个人配置。临时工作区建在 `<仓库目录>.worktrees/` 下，每次都会跑一遍 `installCommand`，安装要下载大文件的仓库先确认本机有缓存。跑完会把验收产物目录带回主工作区，用不着带回的写进 `disposableIgnored`。
+4. **审查席位要能运行代码**：`run-spec/SKILL.md` 第 6 步的命令带 `--permission full`，不用改个人配置。临时工作区建在 `<仓库目录>.worktrees/` 下，每次都会跑一遍 `installCommand`，安装要下载大文件的仓库先确认本机有缓存。跑完会把验收产物目录带回主工作区，用不着带回的写进 `disposableIgnored`。
 5. **中断的行为变了**：派发进程收到中断信号时，agent 会一起结束；以前会留在后台继续跑。超过 55 分钟没有任何事件、CPU 又几乎不用的派发会自动结束，记为挂住，并打印续做命令；工单工作区里的改动都保留。
 6. **改仓库自己的角色文档**：重装不会动这些文件，照 `setup-run-spec/roles.md` 的新模板对一遍。设计角色里“自己做最后的微调”这类话删掉，换成“查出的问题写清复现，退回原席位；改起来比写清楚还快的才自己改”；加上“新页面和大改版先做原型，用户确认后才派发”，指向 `.claude/skills/run-spec/prototype.md`。
 7. **完整验证失败时会写出是哪几条用例**：`verify`、`land`、`pr-check` 都记进台账，`land` 和 `pr-check` 的失败日志留在 `.codex-runs/`。评分表多出 `failureCases`，列出产品没改、后来又通过的用例。旧台账照常能读，旧的失败补不出用例名。
