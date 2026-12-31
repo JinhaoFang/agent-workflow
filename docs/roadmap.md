@@ -12,21 +12,21 @@
 
 | 事项 | 决定 | 写在哪 |
 |---|---|---|
-| 仓库 | 方法层从 `JinhaoFang/video-studio` 带历史抽出，单独成仓库 `JinhaoFang/agent-workflow`（私有）；只放开发流程，视频的组件、风格、工具留在 video-studio；提交尾注改为 `Refs: JinhaoFang/video-studio#号`（用户 10-31） | `README.md` |
+| 仓库 | 方法层从 `JinhaoFang/video-studio` 带历史抽出，单独成仓库 `JinhaoFang/agent-workflow`（10-31 建时私有，11-27 起公开）；只放开发流程，视频的组件、风格、工具留在 video-studio；提交尾注改为 `Refs: JinhaoFang/video-studio#号`（用户 10-31） | `README.md` |
 | 开发流程 | 角色只写职责：设计负责人是和用户对话的主会话，工程负责人由它派发，用 `run-spec` 执行 spec。用哪个框架、模型、强度和权限按席位配置，可按工作类型分档；工作类型词表属于仓库，各档用什么属于个人。内置默认等于 v4（工程、审查、调研用 Codex，独立审查用 Claude）；`run-spec` 自带派发层，不再需要 DispatchDock；v5 支持 Codex、Claude Code、pi（用户 11-05，spec #22），v6 加入 agy（用户 11-14，spec #50）；只给读文件工具的派发前审查席位只能配 Claude 或 pi，`doctor` 当场检查 | `AGENTS.md`、`docs/roles/`、`setup-run-spec/seats.md` |
 | 借鉴 pstack | 按情况三选一：单一主题的技能原样安装；想法有用但绑定 Cursor 的改成自己的；和已定冲突的不用。本版做席位配置（spec #22）和验证技能（spec #23），playbook 等第一个对应的 spec 再改（用户 11-05） | `docs/research/pstack-notes.md` |
 | 汇报检查与验证入口 | 汇报交付前运行 `tickets.ts report-check`，随 run-spec 发布，所有使用仓库共用一个量法；想让【实测】有固定办法的仓库装可选技能 `verification`，生成物放 `docs/verification/<产物>/`，由 `AGENTS.md` 指向（spec #23） | `.claude/skills/verification/`、`run-spec/report.md` |
-| 界面设计 | 现成的界面技能整套都不装，借它们的思路加上自己的设计方法，做成可选技能 `ui-design`。先定档，看把好看的部分拿掉还剩什么：平常、中间、不平常；工具默认平常，官网默认中间，不平常只在用户要时做。界面好不好不由模型打分，喜不喜欢由用户定（用户 12-30，spec #85） | `.claude/skills/ui-design/`；三档样品在 `prototype/ui-samples` 分支；来由见 `docs/research/run-spec-migration.md` 第 189、190、193 条 |
-| 版本 | 沿用 `workflow-v<N>` 的命名，旧版本 v1～v3.1 的 tag 一起带过来；拆分后的第一个版本是 `workflow-v4`（用户 10-31） | `README.md`，各版本的问题和改法见 `docs/research/run-spec-migration.md` |
+| 界面设计 | 现成的界面技能整套都不装，借它们的思路加上自己的设计方法，做成可选技能 `ui-design`。先定档，看把好看的部分拿掉还剩什么：平常、中间、不平常；工具默认平常，官网默认中间，不平常只在用户要时做。界面好不好不由模型打分，喜不喜欢由用户定（用户 12-30，spec #85） | `.claude/skills/ui-design/`；三档样品在 `prototype/ui-samples` 分支；来由见 `docs/observations/` 第 189、190、193 条 |
+| 版本 | 沿用 `workflow-v<N>` 的命名，旧版本 v1～v3.1 的 tag 一起带过来；拆分后的第一个版本是 `workflow-v4`（用户 10-31） | `CHANGELOG.md`，各版本的问题和改法见 `docs/observations/` |
 | 方法层怎么改 | 放方法和思路，不放写死的规范；问题先记成观察，经过分析和评估再决定加不加、用什么形式；"汇报给人"由用户打分（用户 10-31） | `AGENTS.md`「怎么改方法层」，评估见 `docs/reports/workflow-v3-1-evaluation.html` |
 | 方法层的组织 | 判断集中写成五条思路，技能正文的步骤和机制指回思路（spec #2） | `.claude/skills/run-spec/principles.md` |
-| 测试分层 | 只改文档的工单只跑静态检查；Codex 开发时只跑相关测试和静态检查，完整验证在 `land` 时跑一次；spec 收尾再跑一次全套（用户 10-31） | 思路 5；来由见 `docs/research/run-spec-migration.md` 第 96 条 |
+| 测试分层 | 只改文档的工单只跑静态检查；Codex 开发时只跑相关测试和静态检查，完整验证在 `land` 时跑一次；spec 收尾再跑一次全套（用户 10-31） | 思路 5；来由见 `docs/observations/` 第 96 条 |
 | 汇报 | 按六点排：做了什么和效果、目标与证明、要你做的、证据、代价与时间、风险与遗留；过程数据只用评分表（用户 10-31）；v4 模板读完约 5 分钟（用户 10-31）；v6 改为左侧可收起的目录加右侧页签，比较时间和用量用图，Token 拆成首次读入、输出、缓存重读三项，角色写明框架、模型和思考强度，页面上的数全部来自评分表；`report-check` 逐个切换页签检查（用户 11-14，spec #51）。用户按六点打分通过，页签和悬停细节保留（用户 11-15，#68） | `.claude/skills/run-spec/report.md`、`.claude/skills/run-spec/report-template.html` |
-| 切换顺序 | video-studio → design-system → PathJX 依次改为从本仓库安装，每步合并前问用户；PathJX 产品线那台机器由用户重装（用户 10-31） | `README.md`「从 v3.1 升级到 v4」 |
+| 切换顺序 | video-studio → design-system → 仓库甲依次改为从本仓库安装，每步合并前问用户；仓库甲产品线那台机器由用户重装（用户 10-31） | `docs/upgrading.md`「从 v3.1 升级到 v4」 |
 | CI | GitHub Actions 的设定不动，收尾的关卡是本机 CI（用户 10-31）；Actions 现在的情况见右边的文档 | `docs/agents/run-spec.md` |
 | 派发前独立审查 | 是否启动由用户选择，不按任务或 spec 类型自动作为开工门槛（用户 11-05） | `run-spec` 第 2 步、角色模板 |
-| 核查后修复 | C01/C02、D01/D03—D06、E01/E04/E05、F01/G01 和观察 105 一起准备 workflow-v5；D02 按用户选择；消费仓库自有文字分别修，tag 只发布一次；合并后 tag 暂缓，和下一项优化一起发（用户 11-05）；11-06 和 spec #22、#23 一起发布为 `workflow-v5` | spec #16，`docs/research/run-spec-migration.md` 第 106—114 条 |
-| 下个版本只删不加 | 按 v5 期间的真实使用次数删掉没用上的功能和评分表字段，不加新功能；小 spec 的收尾可以只有 PR；「怎么改方法层」把脚本排在最轻形式的最后（用户 11-16） | `docs/research/run-spec-migration.md` 第 144—146 条 |
+| 核查后修复 | C01/C02、D01/D03—D06、E01/E04/E05、F01/G01 和观察 105 一起准备 workflow-v5；D02 按用户选择；消费仓库自有文字分别修，tag 只发布一次；合并后 tag 暂缓，和下一项优化一起发（用户 11-05）；11-06 和 spec #22、#23 一起发布为 `workflow-v5` | spec #16，`docs/observations/` 第 106—114 条 |
+| 下个版本只删不加 | 按 v5 期间的真实使用次数删掉没用上的功能和评分表字段，不加新功能；小 spec 的收尾可以只有 PR；「怎么改方法层」把脚本排在最轻形式的最后（用户 11-16） | `docs/observations/` 第 144—146 条 |
 | 审查和试跑 | 每批合并后先用真实数据试跑，再审查；审查的问题要跑出来才算数，返工只复核自己的差异，没有新的严重问题就停，没修的进遗留清单；会丢数据、泄露隐私、越权或难以挽回的再少见也修。试跑用 Codex 的 `gpt-6.3-astra` high，不用 Claude Code（用户 12-30，spec #85） | `run-spec` 第 6 步、思路 1；来由见观察记录第 162、163 条 |
 | 优化的方向和次序 | 各个维度都朝 100 倍前进，100 倍是方向，每个版本用过后说明实际达到几倍；先工程仓库，再 video-studio；断网、额度用完、内存占满、原型反复改版不处理（用户 12-30） | spec #85 |
 

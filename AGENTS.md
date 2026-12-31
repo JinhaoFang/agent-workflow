@@ -1,6 +1,6 @@
 # agent-workflow
 
-开发流程的方法层：设计负责人和工程负责人分工执行 spec 的两个技能 `run-spec`、`setup-run-spec`，以及方法的观察记录、评估和各版本汇报。别的仓库从本仓库的版本 tag 安装这两个技能，安装和版本见 `README.md`。本仓库 2026-10-31 从 `JinhaoFang/video-studio` 抽出，之前的 issue 和 PR 都在那里。文档地图见 `docs/README.md`。
+开发流程的方法层：设计负责人和工程负责人分工执行 spec 的两个技能 `run-spec`、`setup-run-spec`，以及方法的观察记录、评估和各版本汇报。别的仓库从本仓库的版本 tag 安装这两个技能，安装见 `README.md`，版本见 `CHANGELOG.md`。本仓库 2026-10-31 从 `JinhaoFang/video-studio` 抽出，之前的 issue 和 PR 都在那里。文档地图见 `docs/README.md`。
 
 ## 角色
 
@@ -15,7 +15,7 @@
 
 方法层放方法和思路，不放越积越多的规范。遇到问题不直接加规则：
 
-1. **先记观察**：在 `docs/research/run-spec-migration.md` 末尾记一条，写现象、证据和出处。
+1. **先记观察**：在 `docs/observations/` 最新的一份末尾记一条，写现象、证据和出处，写法见同目录的 `README.md`。
 2. **分析**：会不会再发生（次数和影响）；根因是什么；现有思路能不能覆盖；有哪些做法可以比较。
 3. **选最轻的形式**：先看能不能不加，或者删掉别的来解决；其次是一句思路；脚本和配置排最后，它们要带测试、要修，每个使用仓库都要跟着升级。确定要加时，能机械判断的进脚本；要判断的进思路，并配一个例子。写之前按思路 3 想一遍：照字面做的 agent 会怎么凑，会不会把问题换到另一头；拿不准就先比一轮再加。
 4. **用过再评估**：下一个版本用过以后，在同一条观察下补上：用上没有，问题有没有再出现。
@@ -43,6 +43,7 @@
   - 尾注：最后一段只写 `Refs: #<工单号>`（可以多行；工单由验收关闭，不写 `Closes`）和 `Role`，两项在同一段，bash 里写 `-m $'Refs: #12\nRole: design'`。`spec/*` 和 `ticket/*` 分支上 `Refs` 必写。尾注只写本仓库的号；引用 video-studio 或别的仓库的 issue 时，写在正文里，如 `JinhaoFang/video-studio#94`。尾注只有这两项，不加任何署名尾注（包括 AI 署名和 Co-Authored-By）。
   - 回滚提交也按这个格式写。
   - 格式由 commit-msg 钩子检查（`pnpm install` 时启用，没生效就运行 `node tools/install-hooks.ts`），CI 再查一遍。
+- 本仓库是公开的，issue、PR 和分支也是。别人看不到的仓库只写代号，见 `docs/README.md`「仓库代号」。
 - 只做工单范围内的事。新增依赖在汇报里写明理由，优先选发布超过 7 天的版本。
 - `references/` 是参考资料，只读。
 - 调用外部程序时参数用数组传，不拼 shell 字符串。
@@ -55,9 +56,12 @@
 |---|---|---|
 | `.claude/skills/run-spec/`、`.claude/skills/setup-run-spec/` | 两个技能：说明文字、模板、脚本和测试。本仓库执行 spec 时用的就是这里的开发中版本 | 说明文字和模板归设计，脚本和测试归工程 |
 | `.claude/skills/ui-design/`、`.claude/skills/verification/` | 可选技能：界面设计的判断、验证入口 | 设计 |
-| `docs/research/` | 观察记录（`run-spec-migration.md`）、规则判定标准、调研 | 设计 |
+| `docs/observations/` | 观察记录：每条规则是从哪次真实使用里来的 | 设计 |
+| `docs/research/` | 规则判定标准、对照和调研 | 设计 |
+| `docs/archive/` | 早期材料，只作记录，不再更新 | 设计 |
 | `docs/reports/` | 各 spec 和各版本的汇报 | 设计 |
-| `AGENTS.md`、`README.md`、`docs/roles/`、`docs/agents/`、`docs/roadmap.md` | 本仓库的规则、配置和路线图 | 设计 |
+| `README.md`、`CHANGELOG.md`、`docs/upgrading.md` | 给使用者看的：怎么装和用、每版改了什么、怎么升级 | 设计 |
+| `AGENTS.md`、`docs/roles/`、`docs/agents/`、`docs/roadmap.md` | 本仓库的规则、配置和路线图 | 设计 |
 | `tools/`、`package.json`、`.githooks/`、`.github/` | 护栏：验证、提交信息检查、本机 CI | 工程 |
 
 ## Agent skills

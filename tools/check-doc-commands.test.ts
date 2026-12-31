@@ -219,7 +219,7 @@ test("history, bootstrap, unlisted rules, third-party and ignored documents are 
     "AGENTS.md": "`pnpm verify`",
     "docs/research/old.md": "`pnpm lint` `node tools/removed.ts`",
     "docs/reports/old.md": "`pnpm lint` `node tools/removed.ts`",
-    "docs/workflow/bootstrap.md": "`pnpm lint` `node tools/removed.ts`",
+    "docs/archive/bootstrap.md": "`pnpm lint` `node tools/removed.ts`",
     "docs/workflow/new.md": "`pnpm missing`",
     "docs/new-rule.md": "`pnpm missing`",
     "CLAUDE.md": "`pnpm missing`",
@@ -236,7 +236,7 @@ test("history, bootstrap, unlisted rules, third-party and ignored documents are 
     "AGENTS.md",
     "docs/research/old.md",
     "docs/reports/old.md",
-    "docs/workflow/bootstrap.md",
+    "docs/archive/bootstrap.md",
   ]);
   git(["add", "--force", "--", ".claude/skills/unlisted/SKILL.md"]);
   const result = run(root);
