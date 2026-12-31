@@ -25,6 +25,7 @@
  * Resolve workTypes/seats/agents before writes; pass effective settings and sources
  * to the built-in entry so old worktree configuration cannot override this plan.
  */
+import { autoProgress } from "./progress/start.ts";
 import { spawn } from "node:child_process";
 import {
   existsSync,
@@ -46,6 +47,7 @@ import {
   runningDispatches,
   sameDirectory,
 } from "./dispatchdock.ts";
+import { probeInstruction } from "./probe-tests.ts";
 import { prepareInstallationSnapshot } from "./ignored-artifacts.ts";
 import { commandText } from "./dispatch/watchdog.ts";
 import { adapters, adapterFor } from "./dispatch/adapters.ts";
@@ -185,6 +187,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
       : config.exclusiveVerification
         ? `完整验证必须使用主工作区 tickets.ts 的上述绝对路径命令（verify ${ticket}），通过仓库验证锁排队；不要直接运行配置的验证命令。局部测试照常。该命令自动将完整日志写入 ${join(root, ".codex-runs")}，无需手动改动主工作区。`
         : "",
+    probeInstruction(root),
     resume
       ? "这是原地续做：上次派发中断，worktree 中未提交的改动是上次执行写的，请核对已有进度后继续完成本工单。"
       : existing && !needsPreparation
@@ -298,6 +301,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
         rmSync(directory, { recursive: true, force: true });
       }
     }
+    autoProgress();
     for (;;) {
       const result = await new Promise<{
         code: number | null;
@@ -401,7 +405,7 @@ seats.<席位>.default/工作类型 含 agent、model、effort、permission，re
 agents.<框架>.path/concurrency 设置可执行路径和并发；配置格式见 setup-run-spec/run-spec.md。
 用户文件缺省时取低层，文件格式错退出 2；类型、框架、模型、强度覆盖会写入派发补充说明。
 读取 docs/agents/run-spec.json，为工程工单准备或复用干净的 worktree，
-在该目录前台运行派发脚本，透传记录名、进度路径和退出码。
+在该目录前台运行派发脚本，透传记录名、进度路径和退出码。首次真实派发静默启动本机进展页，地址及隔离方式见 progress --help。
 一个 worktree 同时只跑一个 agent；普通派发同样在有活着的运行或进行中的 rebase 时拒绝。
 --allow-push 只允许把本工单分支推送到远端，不开 PR，不推送其他分支；
 不带时指令仍为「不要推送」。

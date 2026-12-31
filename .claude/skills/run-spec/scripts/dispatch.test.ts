@@ -23,6 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { getPriority, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -330,6 +331,26 @@ process.stdout.write(JSON.stringify(response.value));
   };
 };
 
+test("dispatch 登记派发它的 Codex 会话，node:test 内不探测本机进展服务", async () => {
+  const f = fixture();
+  let probes = 0;
+  const listener = createServer(socket => { probes++; socket.destroy(); });
+  try {
+    await new Promise<void>(ok => listener.listen(0, "127.0.0.1", ok));
+    const address = listener.address();
+    assert.ok(address && typeof address !== "string");
+    const result = f.run([], { env: { CODEX_THREAD_ID: "parent-thread", RUN_SPEC_PROGRESS_PORT: String(address.port) } });
+    assert.equal(result.status, 0, result.stderr);
+    const rows = readFileSync(join(f.temporary, "dispatch-home/runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(rows.find(r => r.event === "start").dispatcher, { host: "codex", session: "parent-thread" });
+    await new Promise(ok => setTimeout(ok, 30));
+    assert.equal(probes, 0);
+  } finally {
+    await new Promise<void>(ok => listener.close(() => ok()));
+    f.cleanup();
+  }
+});
+
 test("dispatch 未配置 codexSandbox 时接受仓库或用户工程权限，缺少时指出配置位置并退出 2", () => {
   const f = fixture();
   try {
@@ -469,6 +490,7 @@ test("layered dispatch prompts restrict development to related tests/static chec
         f.git(["commit", "-m", "fixture layered dispatch"]);
         const result = f.run(["--dry-run"]);
         assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.ok(result.stdout.includes(`改了带规则或分支的代码：测试写完后跑一次 \`node '${join(f.root, ".claude/skills/run-spec/scripts/tickets.ts")}' probe-tests -- <相关测试命令…>\`，它随机改坏几处你改过的代码，看测试发现不发现。没发现的逐条想：以后有人这样改坏了，用的人会碰到什么？说得出来的补测试，说不出来的不补，汇报里写一句。`));
         if (configured) {
           assert.ok(result.stdout.includes(JSON.stringify(staticCheckCommand)));
           assert.match(result.stdout, /只跑和改动相关的测试/);

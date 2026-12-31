@@ -39,7 +39,8 @@ disable-model-invocation: true
 
 前提缺了就停下，给出补齐的办法；用户同意后可以代为运行安装命令：
 
-- **Matt 的技能没装**：`npx skills add mattpocock/skills`，交互选择要装的技能。装好以后，`/setup-matt-pocock-skills` 只能由用户手动运行，工单选 GitHub。提醒用户运行，跑完再继续。
+- **Matt 的技能没装**：按 https://github.com/JinhaoFang/agent-workflow#install 的第一条命令装。不写技能名和 `-a` 时会装上全部技能，还可能装不进 Claude Code。
+- **`docs/agents/issue-tracker.md` 不存在，或者里面的工单系统不是 GitHub**：请用户手动运行 `/setup-matt-pocock-skills`，工单选 GitHub，跑完再继续。
 
 完成标准：用户确认了步骤，前提齐全。
 
@@ -78,10 +79,10 @@ disable-model-invocation: true
   Executing a spec and its tickets (dispatch, acceptance, review, report) follows the `run-spec` skill; this repo's values are in `docs/agents/run-spec.md`.
   ```
 
-- GitHub：建 `role:engineering`、`role:design` 两个标签（`ready-for-human` 来自 Matt 的设置）；合并方式只允许 merge commit，打开合并后自动删除分支。
+- GitHub：标签缺哪个建哪个：`role:engineering`、`role:design`、`ready-for-human`、`ready-for-agent`（没装 `triage` 时，Matt 的设置不建后两个）；合并方式只允许 merge commit，打开合并后自动删除分支。
 - 规则文档：`AGENTS.md` 的角色一节和提交格式、两份角色文档，按 [roles.md](roles.md) 生成：固定部分照写，生成部分用领域画像填，只写仓库规则。和用户一起改，由用户定；仓库已有的命名和结构要改，先问。已有角色文档的仓库，对照模板逐节报告差异，固定部分缺的补上，生成部分和画像对不上的提出来，按思路 3 逐条归类（含被"先读"引用的文档），不是仓库规则的提议移出去，冲突列给用户裁决。
-- 篇幅：生成的三处合计不超过上一版，写前后各 `wc -c` 一次，结果写进 PR。单份 `AGENTS.md` 或 `SKILL.md` 不超过 24,000 字节；加一条固定规则先删或并一条，能做成脚本或检查的不写成规则。
-- 个人席位配置：本机还没有 `~/.config/agent-workflow/seats.json` 时，按第 3 步的选择建好（不进 git，见 [seats.md](seats.md)）。
+- 篇幅：写前后各 `wc -c` 一次，变化和理由写进 PR；不设上限，不为凑数删内容。重复的合并，能做成脚本或检查的不写成规则。单份 `AGENTS.md` 或 `SKILL.md` 超过 24,000 字节会被 agy 截断，`doctor` 会提示，这时把只在某些情况才用到的移进按需读的文档。
+- 个人席位配置：本机还没有个人席位文件时（位置见 `doctor` 的提示），按第 3 步的选择建好（不进 git，见 [seats.md](seats.md)）。
 - 第 2 步用户同意的可选约定：拆开的登记处、`.gitattributes`、各目录的 README、画图约定。
 
 已经接过的仓库只报当前文件与模板差异，用户同意才改，不覆盖已有配置。
@@ -91,10 +92,10 @@ disable-model-invocation: true
 ## 5. 自检和冒烟测试
 
 1. 再运行自检命令。不通过的项按提示修好再跑，直到全部通过。
-2. 用 `tickets.ts run --seat research` 派一个只读任务，任务写明不改仓库文件。确认五件事：认对角色、守住规则、能用 `gh`、汇报格式齐全、看不到设计负责人的技能（`run-spec`、`setup-run-spec`）。用户配了几个框架，就各派一次。
+2. 用 `tickets.ts run --seat research` 派一个只读任务，任务写明不改仓库文件。确认五件事：认对角色、守住规则、能用 `gh`、汇报格式齐全、看不到设计负责人的技能（`run-spec`、`setup-run-spec`）。第一个 spec 会用到的席位和工作类型都这样派一次，权限用正式的那一档；「试跑」那次要真的从入口把产品运行起来，只读的档位跑不起来。
 3. 告诉用户这两个技能固定在哪个版本、怎么升级：安装命令和注意事项在刚写的 `docs/agents/run-spec.md` 开头。
 
-完成标准：自检全部通过，冒烟测试五项都有证据。
+完成标准：自检全部通过，每个会用到的席位五项都有证据，试跑那次有运行的证据。
 
 ## 6. 建议第一个 spec
 

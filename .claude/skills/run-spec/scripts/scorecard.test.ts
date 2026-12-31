@@ -229,6 +229,37 @@ test("失败 verify 和 pr-check 保留实际验证，成功 land 不累计合�
   } finally { f.cleanup(); }
 });
 
+test("失败用例按同一对象后来完整通过时的产品代码归类，缺证据不算误报", () => {
+  const f = fixture();
+  try {
+    const runner = join(f.temporary, "checker.cjs");
+    const flag = join(f.temporary, "failure");
+    f.write(runner, `const fs = require('node:fs'); if (fs.existsSync(${JSON.stringify(flag)})) { console.log('TAP version 13\\n# Subtest: saves a draft\\nnot ok 1 - saves a draft'); process.exitCode = 7; }`);
+    f.write(join(f.root, "docs/agents/run-spec.json"), JSON.stringify({ ...f.config, verificationCommand: [process.execPath, runner] }));
+    const commit = (file: string) => { f.git(["add", file]); f.git(["commit", "-m", "fixture update", "--", file]); };
+    commit("docs/agents/run-spec.json");
+    const check = (failed: boolean, args: string[] = []) => {
+      if (failed) f.write(flag, ""); else rmSync(flag, { force: true });
+      const r = f.run(["verify", ...args]);
+      assert.equal(r.status, failed ? 7 : 0, r.stdout + r.stderr);
+    };
+    check(true); check(true);
+    f.write(join(f.root, "tests/draft.ts"), "test"); commit("tests/draft.ts"); check(false);
+    check(true); f.write(join(f.root, "draft.ts"), "implementation"); commit("draft.ts"); check(false);
+    f.write(join(f.root, "draft.ts"), "uncommitted"); check(true); f.git(["restore", "draft.ts"]); check(false);
+    check(true); check(false, ["5"]);
+    const card = f.run(["scorecard", "2", "--dry-run"]);
+    assert.equal(card.status, 0, card.stderr);
+    const v = JSON.parse(card.stdout).verification.value;
+    const group = (count: number) => [{ name: "saves a draft", count, totalFailures: 5 }];
+    assert.deepEqual(v.failureCaseCounts, { unchanged: 2, changed: 1, unknown: 2 });
+    assert.deepEqual(v.failureCases, { unchanged: group(2), changed: group(1), unknown: group(2) });
+    assert.equal(v.unidentifiedFailures, 1);
+    assert.deepEqual(v.runs.filter((r: { failedTests?: string[] }) => r.failedTests).map((r: { productCodeChanged: boolean | null }) => r.productCodeChanged), [false, false, true, null, null]);
+    if (process.env.TICKET_98_EVIDENCE) f.write(join(process.env.TICKET_98_EVIDENCE, "scorecard-preview.json"), card.stdout);
+  } finally { f.cleanup(); }
+});
+
 test("verify 和 scorecard 帮助写明启动失败与合并失败的统计口径", () => {
   const f = fixture();
   try {
@@ -266,7 +297,7 @@ const expected = (collectedAt: string, claude: string) => {
     dispatchLanes: value([{ framework: "codex", anomalies: [], time: value(spans([0, 20])) }]), cutoffAt: at(51), collectedAt, verification: value({ runs: [
     { layer: "full", target: { kind: "ticket", number: 5 }, caller: "land", branch: "ticket/5", start: at(3), end: at(8), queuedMinutes: 2, minutes: 5, exitCode: 1 },
     { layer: "static", target: { kind: "main" }, caller: "verify", branch: "spec/2-test", start: at(9), end: at(10), queuedMinutes: 0, minutes: 1, exitCode: 0 },
-  ], fullCount: 1, fullMinutes: 5, staticCount: 1 }), merges: value({ landCount: 2, fullVerificationFailures: 1, stops: { rebaseConflict: 0, installFailure: 0, verificationFailure: 1, pushFailure: 0, other: 0 } }),
+  ], unidentifiedFailures: 1, fullCount: 1, fullMinutes: 5, staticCount: 1 }), merges: value({ landCount: 2, fullVerificationFailures: 1, stops: { rebaseConflict: 0, installFailure: 0, verificationFailure: 1, pushFailure: 0, other: 0 } }),
     dispatches: value([dispatch("gh-5", 5, "首次", 0, 20, tokens(1000, 800, 50)), dispatch("review-2-batch", null, "审查", 5, 15, tokens(200, 100, 20))]),
     time: { dispatchSlots: value(spans([0, 20])), verification: value(spans([3, 8], [9, 10])), queue: value(spans([1, 3])), designLead: value(spans([0, 21], [45, 50])), waitingUser: value(spans([21, 45])), longPause: value({ count: 0, ...spans(), intervals: [] }) },
     overhead: value([{ record: "gh-5", firstEditAt: value(at(4)), minutes: value(4), inputTokens: value(100) }, { record: "review-2-batch", firstEditAt: value(null, reason), minutes: value(null, reason), inputTokens: value(null, reason) }]),

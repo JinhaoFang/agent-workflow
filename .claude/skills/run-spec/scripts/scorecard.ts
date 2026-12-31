@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CheckFailure, entry, gh, github, type Command, type Values } from "./shared.ts";
+import { failureCases } from "./scorecard-failures.ts";
 import { statRows } from "./scorecard-input.ts";
 import { claudeTokens, codexSessions, codexTokens, inWindow, lane, loadSession, mainRoot, minutes, read, sessionTokens, sourceSnapshot, registerRecordBindings, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
 
@@ -392,6 +393,7 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
   const relationMissing = [...related].some(broken);
   const verificationReason = relationMissing ? "验证调用身份重复、父关系断链或成环，无法可靠统计实际执行" : "未记录：缺少验证台账";
   const actual = relationMissing ? null : sources.ledger?.filter((row) => !parents.has(row.invocationId) && row.verification !== null && row.verification !== undefined) ?? null;
+  const cases = failureCases(actual ?? []);
   const checks = actual?.map((row) => {
     const interval = span(row.verification.startedAt, row.verification.finishedAt);
     if (!interval || !["full", "static"].includes(row.layer) || !Number.isFinite(row.queuedMinutes) || row.queuedMinutes < 0 || !Number.isInteger(row.verification.exitCode))
@@ -400,9 +402,11 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     while (batch.target?.kind !== "tickets" && batch.parentInvocationId) batch = identities.get(batch.parentInvocationId)![0];
     return { layer: row.layer, target: row.target, caller: row.caller, branch: row.branch,
       ...(batch.target?.kind === "tickets" ? { batchInvocationId: batch.invocationId } : {}),
+      ...(row.verification.logPath !== undefined ? { logPath: row.verification.logPath } : {}),
+      ...(row.verification.failedTests !== undefined ? { failedTests: row.verification.failedTests, productCodeChanged: cases.changes.get(row) ?? null } : {}),
       ...interval, queuedMinutes: row.queuedMinutes, minutes: minutes(interval), exitCode: row.verification.exitCode };
   }) ?? null;
-  const verification = metric("verification", checks ? { runs: checks, fullCount: checks.filter((row) => row.layer === "full").length,
+  const verification = metric("verification", checks ? { runs: checks, ...cases.summary, fullCount: checks.filter((row) => row.layer === "full").length,
     fullMinutes: checks.filter((row) => row.layer === "full").reduce((sum, row) => sum + row.minutes, 0), staticCount: checks.filter((row) => row.layer === "static").length } : null, verificationReason);
   const stops = sources.ledger?.filter((row) => row.caller === "land" && row.exitCode !== 0) ?? null;
   const reasonCounts = { rebaseConflict: 0, installFailure: 0, verificationFailure: 0, pushFailure: 0, other: 0 };
@@ -769,7 +773,7 @@ const compactCard = (card: ReturnType<typeof collect>) => {
   const { verification, cockpit } = card;
   return {
     ...omit(card, "", "mainSessions", "subagents", "subagentAnomalies", "dispatchLanes", "dispatches", "time", "overhead", "usage", "missing"),
-    verification: { ...verification, value: verification.value && omit(verification.value, "verification.value.", "runs") },
+    verification: { ...verification, value: verification.value && omit(verification.value, "verification.value.", "runs", ...(verification.value.failureCases ? ["failureCases" as const] : [])) },
     cockpit: Object.fromEntries(Object.entries(omit(cockpit, "cockpit.", "seats")).map(([name, metric]) =>
       [name, omit(metric, `cockpit.${name}.`, "anomalies")])),
     omitted,
@@ -854,6 +858,7 @@ startedAt/cutoffAt 是采集窗边界；cutoffAt 优先显式封账时间，再�
 verification：在完整台账按 invocationId/parentInvocationId 建关系，只计无子调用且 verification 非 null 的实际执行节点；
 旧行没有调用身份时保持原口径，不按时间重叠猜归属；身份重复、断链、成环时验证统计为 null 并记录原因。读取实际 layer；逐行给对象、调用方、排队分钟、运行分钟、退出码；
 fullCount/fullMinutes 只汇总 full，staticCount 只汇总 static；缺台账为 null（未记录）。
+完整验证逐行保留失败用例和日志。failureCases 按用例列失败次数 count 和总失败次数 totalFailures：同分支、对象及命令到随后一次完整通过，非测试代码指纹始终相同记 unchanged（疑似误报，不是定论），有变化记 changed；无通过、时段重叠或缺指纹记 unknown，不算误报；failureCaseCounts 汇总三类的用例失败次数，精简评论保留这些合计。只排除 test/tests/__tests__/e2e 目录及常用测试文件名，其余跟踪路径保守视为产品；未识别或旧行无用例名计入 unidentifiedFailures。
 验证程序无法启动时 verification=null，不计验证次数或分钟，计入 failures.verificationLaunch；正常启动后即使验证失败仍记录。
 merges：landCount 计全部 land 调用；fullVerificationFailures 只计 caller=land 的 full 验证非零退出；verify、pr-check 不计入该项。
 stops 按 land 的 step 分 rebaseConflict、installFailure、verificationFailure、pushFailure、other。

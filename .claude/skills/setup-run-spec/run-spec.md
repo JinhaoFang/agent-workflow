@@ -8,7 +8,7 @@
 `run-spec` 和 `setup-run-spec` 从 `JinhaoFang/agent-workflow` 的版本 tag 安装，不进 git。升级时把命令里 `#` 后面的版本换成新 tag 再运行：
 
 ```bash
-npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill setup-run-spec -a claude-code -a codex -y
+npx skills add JinhaoFang/agent-workflow#workflow-v8.1 --skill run-spec --skill setup-run-spec -a claude-code -a codex -y
 ```
 
 `-a claude-code` 总要带（脚本路径以它为准），主会话或席位用 Codex、pi、agy 的保留 `-a codex`，只用 Claude Code 可去掉；派发层对执行者屏蔽这两个技能。更新完运行自检 `node .claude/skills/run-spec/scripts/tickets.ts doctor`，再提交 `skills-lock.json` 里变了的两项哈希。
@@ -30,12 +30,12 @@ npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill se
 | `verificationEnv` | `<值或不写（默认 {}）>` | 可选。验证、合并、PR 检查和派发都带上的环境变量；`{mainRoot}` 换成主工作区路径，进程里已有的同名变量优先。值会写进派发记录，不放密钥。<为什么要这些变量> |
 | `exclusiveVerification` | `<true 或不写（默认 false）>` | 可选。开启后完整验证全仓库排队，一次只跑一个，执行者也通过主工作区的 `tickets.ts verify <T>` 排队。验证吃满 CPU、内存或独占端口、数据库时开。 |
 | `staticCheckCommand` | `<值或不写>` | 可选。静态检查的命令：lint、类型检查和护栏，不跑测试。配了它，执行者开发时只跑相关测试和它，完整验证由 `land` 跑一次。<用时> |
-| `staticOnlyPaths` | `<模式数组或不写（默认 []）>` | 可选，要和 `staticCheckCommand` 一起配。gitignore 写法；改动全部匹配时，`land` 和 `verify` 只跑静态检查。按扩展名写（例如 `**/*.md`），不按目录写：目录里会被脚本读的配置不算文档。 |
-| `disposableIgnored` | `<模式数组或不写（默认 []）>` | 可选。`land` 删除 worktree 前直接删掉的被忽略文件，gitignore 写法，例如 `**/__pycache__/`、`.pytest_cache/`、`apps/*/dist/`；其余移到保留目录，派发记录和本 spec 的验收产物永远不按它删。验证会留下字节码、测试缓存、构建输出的仓库写上。 |
+| `staticOnlyPaths` | `<模式数组或不写（默认 []）>` | 可选，要和 `staticCheckCommand` 一起配。gitignore 写法；改动全部匹配时，`land` 和不带工单号的 `verify` 只跑静态检查；`verify <工单>` 照旧跑完整验证。按扩展名写（例如 `**/*.md`），不按目录写：目录里会被脚本读的配置不算文档。 |
+| `disposableIgnored` | `<模式数组或不写（默认 []）>` | 可选。`land` 删除 worktree 前直接删掉的被忽略文件，gitignore 写法，例如 `**/__pycache__/`、`.pytest_cache/`、`apps/*/dist/`；其余移到保留目录，派发记录和本 spec 的验收产物永远不按它删。`run --ref` 的临时工作区带回证据时也按它跳过，写成 `**/*.png` 会把试跑的截图一起丢掉，尽量写到具体目录。验证会留下字节码、测试缓存、构建输出的仓库写上。 |
 
 ## 执行时要知道的其他值
 
-- **框架**：各席位用到的 agent 命令行要装好并登录，`doctor` 逐个检查；配置见 [seats.md](seats.md)。
+- **框架**：各席位用到的 agent 命令行要装好并登录；`doctor` 只查装没装好和版本，登录自己确认；配置见 [seats.md](seats.md)。
 - **本机说明**：`<开发环境文档>「本机说明」`。只在某台机器上成立的坑写在那里；派发、合并或验证报环境错误时读，平时不读。
 - **独占资源**：`<值>`。同一时间只能给一张工单用的资源（例如单张 GPU），没有写"无"。用到它的工单正文写一行「独占资源：<名称>」，`run-spec` 第 2 步一次只派一张。
 - **汇报目录**：`<值>`。汇报的写法见 `run-spec` 技能里的 `report.md`。

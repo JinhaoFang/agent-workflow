@@ -100,7 +100,7 @@ const ignoredFiles = (worktree: string, directories: string[]): string[] => {
   );
   if (result.error || result.signal || result.status !== 0)
     throw new Error(`无法读取被忽略的文件，worktree 已保留：${worktree}`);
-  return result.stdout
+  const files = result.stdout
     .split("\0")
     .filter(Boolean)
     .filter(
@@ -111,8 +111,8 @@ const ignoredFiles = (worktree: string, directories: string[]): string[] => {
     .filter(
       (path) =>
         !links.some((link) => path === link || path.startsWith(`${link}/`)),
-    )
-    .sort();
+    );
+  return [...new Set(files)].sort();
 };
 
 export const prepareInstallationSnapshot = (

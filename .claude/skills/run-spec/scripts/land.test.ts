@@ -1192,6 +1192,26 @@ test("land retains cloned repositories, empty directories and unusual paths, and
   }
 });
 
+test("忽略规则写到子目录、上层目录里没有被跟踪的文件时，每个文件只搬一次", () => {
+  const f = fixture();
+  try {
+    dispatchInstallation(f);
+    f.commit(".gitignore", `${readFileSync(join(f.worktree, ".gitignore"), "utf8")}public/episodes/\n`, f.worktree);
+    const media = join(f.worktree, "public/episodes/one");
+    mkdirSync(media, { recursive: true });
+    for (const name of ["events.json", "mix.wav", "plate.png"]) writeFileSync(join(media, name), name);
+    const result = f.run(["21"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /"public"：3 个文件/);
+    const kept = `${f.root}.worktrees/.kept/21`;
+    for (const name of ["events.json", "mix.wav", "plate.png"])
+      assert.equal(readFileSync(join(kept, "public/episodes/one", name), "utf8"), name);
+    assert.deepEqual(readdirSync(kept).filter((name) => name.startsWith(".previous")), []);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("land rebases, installs quietly, verifies, fast-forwards, pushes local origin and copies records/QA before deletion", () => {
   const f = fixture();
   try {
@@ -2051,6 +2071,65 @@ test("批量 land：中间工单冲突，在独立工作区暂存后重跑", () 
     assert.equal(f.checks().length, 1);
   } finally { f.cleanup(); }
 });
+
+test("批量 land：验证失败不等继承输出的后台服务，保留日志和原分支", () => {
+  const f = batchFixture("background");
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    f.commit("result.cjs", `const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], {detached:true, stdio:'inherit'});
+service.unref();
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+module.exports = 41;`, f.tree(22));
+    const original = f.heads();
+    const result = spawnSync(process.execPath, [cli, "land", "21", "22"], {
+      cwd: f.root, env: f.env, timeout: 8000, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /result.cjs: 应返回 42/);
+    const { verification } = JSON.parse(readFileSync(f.ledger, "utf8"));
+    assert.equal(verification.exitCode, 1);
+    assert.match(readFileSync(verification.logPath, "utf8"), /result.cjs: 应返回 42/);
+    process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+    f.unchanged(original);
+  } finally {
+    if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+    f.cleanup();
+  }
+});
+
+test("批量 land：候选提交把只读资料的父目录换成软链接，不向工作区外接线", { skip: process.platform === "win32" }, () => {
+  const f = batchFixture("linked-parent");
+  try {
+    const outside = join(f.temporary, "outside");
+    const tree = f.tree(22);
+    mkdirSync(outside);
+    rmSync(join(tree, "out"), { recursive: true });
+    symlinkSync(outside, join(tree, "out"), "dir");
+    f.git(["add", "-f", "out"], tree);
+    f.git(["commit", "-m", "替换资料父目录"], tree);
+    const original = f.heads();
+    const result = f.run(["land", "21", "22"], 1);
+    assert.match(result.stderr, /软链接父目录不能是链接/);
+    assert.deepEqual(readdirSync(outside), []);
+    f.unchanged(original);
+  } finally { f.cleanup(); }
+});
+
+for (const phase of ["install", "verify"]) {
+  test(`批量 land：${phase} 改写受版本管理的文件，整批停止且不推送`, () => {
+    const f = batchFixture(`dirty-${phase}`);
+    try {
+      const script = `${phase}.cjs`;
+      f.commit(script, readFileSync(join(f.root, script), "utf8") + `\nfs.appendFileSync('ticket.txt', '改写');`, f.tree(22));
+      const original = f.heads();
+      const result = f.run(["land", "21", "22"], 1);
+      assert.equal(existsSync(f.env.COUNTER), phase === "verify");
+      assert.match(result.stderr, phase === "install" ? /批量工作区不再是干净的候选提交/ : /验证后 worktree 不干净/);
+      f.unchanged(original);
+    } finally { f.cleanup(); }
+  });
+}
 
 test("批量 land：验证失败后原分支可分别合并", () => {
   const f = batchFixture("split");

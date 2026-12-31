@@ -73,7 +73,7 @@ export const verifySelected = async (config: DispatchConfig, root: string, check
   attempt.layer = selected.layer;
   const [program, ...args] = selected.command;
   const result = await attempt.run(checkout, selected.layer === "full" && config.exclusiveVerification,
-    program, args, { cwd, env: { ...process.env, ...verificationEnvironment(config, root) }, stdio: "inherit" });
+    program, args, { cwd, env: { ...process.env, ...verificationEnvironment(config, root) } });
   const next = merged ? "未继续清理，worktree 已保留" : "未合并，worktree 已保留";
   if (result.error || result.signal) throw new Error(`验证命令运行出错；${next}`);
   if (result.status !== 0) throw new CheckFailure(`验证未通过；${next}`);
