@@ -2,8 +2,10 @@
 
 Each version is a `workflow-v<N>` tag. Upgrade steps are in [docs/upgrading.md](docs/upgrading.md), and the reason behind each change is in the [observations](docs/observations/README.md). Those documents and the linked reports are in Chinese.
 
-## Unreleased
+## workflow-v8.1 (2026-12-31)
 
+- **One real action in a prototype**: when a product relies on agents, the action the user cares about most is done by a real agent and really changes the work. The rest may be preset.
+- **Exploring without a spec**: before each round, agree with the user which action they will try afterwards and what they will judge it by.
 - Fixed: `land` moved the same file twice and then stopped with "file does not exist".
 - Fixed: `accept` failed on dispatch logs longer than about 500 million characters.
 - Fixed: the setup instructions left out `/setup-matt-pocock-skills`, and did not say which skills to install or for which agents. The template no longer claims that `doctor` checks logins.

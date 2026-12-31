@@ -81,7 +81,7 @@ flowchart TB
      --skill setup-matt-pocock-skills --skill grill-with-docs --skill grilling \
      --skill domain-modeling --skill to-spec --skill to-tickets \
      --skill prototype --skill code-review --skill pr
-   npx skills add JinhaoFang/agent-workflow#workflow-v8 -a claude-code -a codex -y \
+   npx skills add JinhaoFang/agent-workflow#workflow-v8.1 -a claude-code -a codex -y \
      --skill run-spec --skill setup-run-spec
    ```
 
@@ -99,7 +99,7 @@ flowchart TB
 - 斜杠命令是 Claude Code 的写法。Codex 里写 `$setup-run-spec`，pi 里写 `/skill:setup-run-spec`。
 - 有界面的仓库，第二条命令加上 `--skill ui-design`；想让实测有固定办法的加上 `--skill verification`。
 - `-a claude-code` 要留着，脚本路径以它为准；不用 Codex 的可以去掉 `-a codex`。
-- `#workflow-v8` 是版本标签，装好以后不会跟着 `main` 变。升级见 [docs/upgrading.md](docs/upgrading.md)。
+- `#workflow-v8.1` 是版本标签，装好以后不会跟着 `main` 变。升级见 [docs/upgrading.md](docs/upgrading.md)。
 
 ## 日常使用
 

@@ -8,6 +8,12 @@
 2. 运行 `node .claude/skills/run-spec/scripts/tickets.ts doctor`，全部通过再继续。
 3. 提交 `skills-lock.json` 里变了的几项。安装器会顺手改动别的条目和锁文件的 `version`，只留这几项的变化，其余还原。在 worktree 里装的，合并后在主工作区也装一次。
 
+## 从 v8 升级到 v8.1
+
+1. **重装**：照上面三步做；装了 `ui-design`、`verification` 的一起换版本。配置和个人席位都不用改。
+2. **设计角色文档加一条**：重装不会动仓库自己的角色文档。把 `setup-run-spec/roles.md`「工作流」里“没开 spec 的探索”那一条抄进 `docs/roles/design.md`。
+3. **正在做的原型**：靠 agent 干活的产品，请用户定一个最看重的动作，做成真的；已经确认冻结的不用重做。
+
 ## 从 v7 升级到 v8
 
 1. **重装**：在目标仓库根目录运行安装命令，跑 `doctor`，全部通过后提交 `skills-lock.json` 里变了的几项：两个必装的，装了 `ui-design` 的再多一项（第 8 条）。在 worktree 里装的，合并后在跑执行会话的主工作区也装一次。

@@ -86,7 +86,7 @@ Both specs are in Chinese, which brings up the main limitation:
      --skill setup-matt-pocock-skills --skill grill-with-docs --skill grilling \
      --skill domain-modeling --skill to-spec --skill to-tickets \
      --skill prototype --skill code-review --skill pr
-   npx skills add JinhaoFang/agent-workflow#workflow-v8 -a claude-code -a codex -y \
+   npx skills add JinhaoFang/agent-workflow#workflow-v8.1 -a claude-code -a codex -y \
      --skill run-spec --skill setup-run-spec
    ```
 
@@ -104,7 +104,7 @@ Both specs are in Chinese, which brings up the main limitation:
 - Slash commands are written the Claude Code way. In Codex type `$setup-run-spec`, in pi `/skill:setup-run-spec`.
 - If your repository has a UI, add `--skill ui-design` to the second command. Add `--skill verification` for a repeatable way to test the real product.
 - Keep `-a claude-code`, because the script paths depend on it. Drop `-a codex` if you do not use Codex.
-- `#workflow-v8` is a version tag, so your copy does not move with `main`. To upgrade, see [docs/upgrading.md](docs/upgrading.md) (in Chinese).
+- `#workflow-v8.1` is a version tag, so your copy does not move with `main`. To upgrade, see [docs/upgrading.md](docs/upgrading.md) (in Chinese).
 
 ## Daily use
 
