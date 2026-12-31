@@ -8,7 +8,7 @@ Each version is a `workflow-v<N>` tag. Upgrade steps are in [docs/upgrading.md](
 - **Trying out a product without a spec**: before each round, agree with the user which action they will try afterwards and what they will judge it by.
 - Fixed: `land` moved the same file twice and then stopped with "file does not exist".
 - Fixed: `accept` failed on dispatch logs longer than about 500 million characters.
-- Fixed: the setup instructions left out `/setup-matt-pocock-skills`, and did not say which skills to install or for which agents. The template no longer claims that `doctor` checks logins.
+- Fixed: the setup instructions left out `/setup-matt-pocock-skills`, and did not say which skills to install or for which agents. The template no longer claims that `doctor` checks logins. Setup now creates the `ready-for-human` label, which `doctor` requires.
 - Docs: new README in English and Chinese, MIT license, contributing guide. The changelog, upgrade steps and observations each have their own place. Private repositories are referred to by code names.
 
 ## workflow-v8 (2026-12-31)

@@ -4,7 +4,7 @@
 
 让 coding agent 按流程把一件大活做完。你和一个 agent 定方向，它把活拆成工单，派给别的 agent 去做，自己验收、合并、试跑、找人审查，最后交给你一个 PR 和一份汇报。
 
-它是几个装进你仓库的技能（skill）。要做的事写成一个 GitHub issue，叫 spec；拆出来的工单是挂在它下面的子 issue。和你对话的可以是 Claude Code、Codex 或 pi，干活的还可以是 agy，哪个活用哪个 agent 和模型由你配。
+它是几个装进你仓库的技能（skill）。要做的事写成一个 GitHub issue，叫 spec；拆出来的工单是挂在它下面的子 issue。和你对话的可以是 Claude Code、Codex 或 pi，干活的还可以是 Antigravity CLI（`agy`），哪个活用哪个 agent 和模型由你配。
 
 ```mermaid
 %%{init: {"theme": "base", "fontFamily": "Inter, -apple-system, Segoe UI, PingFang SC, Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif", "flowchart": {"curve": "step", "nodeSpacing": 28, "rankSpacing": 46, "padding": 16, "wrappingWidth": 320}, "themeVariables": {"fontFamily": "Inter, -apple-system, Segoe UI, PingFang SC, Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif", "fontSize": "14px", "primaryColor": "#ffffff", "primaryTextColor": "#1f1f1f", "primaryBorderColor": "#cfcbc1", "lineColor": "#b9b5ab", "clusterBkg": "#faf9f6", "clusterBorder": "#e2dfd7", "edgeLabelBackground": "#ffffff", "titleColor": "#5a5a5a"}}}%%
@@ -53,7 +53,7 @@ flowchart TB
 |---|---|
 | 同一个会话又写又验，错了自己看不出来 | 定方向和验收的是一个 agent，写代码的是另一个，审查再换一个 |
 | 工单全关了，真用起来走不通 | 第一批工单里就有一张用真实数据把产品从头走到尾，哪怕每一段都很简陋；之后每批都先试跑，再审查 |
-| 审查和返工没完没了 | 问题要跑得出来才算，返工只看改过的地方，没有新的严重问题就停 |
+| 审查和返工没完没了 | 问题要在真实代码上跑出来才算（会丢数据、泄露隐私的一定核实），返工只看改过的地方，一轮下来没有严重问题就停 |
 | 界面照文字做出来，不是你要的 | 先做能操作的原型，你确认了才拆工单 |
 | 不知道做到哪了，得一直问 | 看进展页；聊天里只报要你决定的事和阶段结果 |
 
@@ -62,14 +62,14 @@ flowchart TB
 - **一部短片**：[《雨后》](https://github.com/JinhaoFang/video-studio)，65 秒动画，画面和声音全部由代码生成，37 张工单，大约一天。[spec](https://github.com/JinhaoFang/video-studio/issues/168)
 - **这个仓库自己**：第 8 版技能就是用这套技能做出来的，26 张工单，不到一天。[spec](https://github.com/JinhaoFang/agent-workflow/issues/85)、[PR](https://github.com/JinhaoFang/agent-workflow/pull/96)
 
-技能、命令行输出、汇报和进展页目前都是中文。
+技能、命令行输出、汇报和进展页目前都是中文，有的工单字段也只认中文，纯英文的团队还用不顺。
 
 ## 安装
 
 **先准备好**
 
 - Node.js 22，22.20 以上；[GitHub CLI](https://cli.github.com/)（`gh`）2.83 以上，已经登录。
-- 一个 GitHub 仓库，你有管理权限。接入时会建两个标签，并把合并方式改成只允许 merge commit、合并后自动删分支。团队习惯用 squash 的，先商量好再装。
+- 一个 GitHub 仓库，你有管理权限。接入时最多建四个标签，并把合并方式改成只允许 merge commit、合并后自动删分支。团队习惯用 squash 的，先商量好再装。
 - 要用的 agent 命令行，已经登录。默认由 Codex 写代码和审查，Claude Code 负责派发前审 spec。都可以换，但审 spec 的只能是 Claude Code 或 pi，所以这两个里至少要有一个，否则第 4 步的自检通不过。
 
 **四步**

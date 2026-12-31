@@ -79,7 +79,7 @@ disable-model-invocation: true
   Executing a spec and its tickets (dispatch, acceptance, review, report) follows the `run-spec` skill; this repo's values are in `docs/agents/run-spec.md`.
   ```
 
-- GitHub：建 `role:engineering`、`role:design` 两个标签（`ready-for-human` 来自 Matt 的设置）；合并方式只允许 merge commit，打开合并后自动删除分支。
+- GitHub：标签缺哪个建哪个：`role:engineering`、`role:design`、`ready-for-human`、`ready-for-agent`（没装 `triage` 时，Matt 的设置不建后两个）；合并方式只允许 merge commit，打开合并后自动删除分支。
 - 规则文档：`AGENTS.md` 的角色一节和提交格式、两份角色文档，按 [roles.md](roles.md) 生成：固定部分照写，生成部分用领域画像填，只写仓库规则。和用户一起改，由用户定；仓库已有的命名和结构要改，先问。已有角色文档的仓库，对照模板逐节报告差异，固定部分缺的补上，生成部分和画像对不上的提出来，按思路 3 逐条归类（含被"先读"引用的文档），不是仓库规则的提议移出去，冲突列给用户裁决。
 - 篇幅：写前后各 `wc -c` 一次，变化和理由写进 PR；不设上限，不为凑数删内容。重复的合并，能做成脚本或检查的不写成规则。单份 `AGENTS.md` 或 `SKILL.md` 超过 24,000 字节会被 agy 截断，`doctor` 会提示，这时把只在某些情况才用到的移进按需读的文档。
 - 个人席位配置：本机还没有个人席位文件时（位置见 `doctor` 的提示），按第 3 步的选择建好（不进 git，见 [seats.md](seats.md)）。

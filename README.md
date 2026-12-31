@@ -6,7 +6,7 @@ English · [简体中文](README.zh-CN.md)
 
 You settle the direction with one agent. It splits the work into tickets, hands them to other agents, accepts and merges what comes back, then arranges a trial run and an independent review. You get one pull request and a report.
 
-It installs into your repository as a few agent skills. The work is written up as a GitHub issue, called a spec, and its tickets are sub-issues. You can talk to Claude Code, Codex or pi; the agents doing the work can also be agy. You choose which agent and model takes which job.
+It installs into your repository as a few agent skills. The work is written up as a GitHub issue, called a spec, and its tickets are sub-issues. You can talk to Claude Code, Codex or pi; the agents doing the work can also run in Antigravity CLI (`agy`). You choose which agent and model takes which job.
 
 ```mermaid
 %%{init: {"theme": "base", "fontFamily": "Inter, -apple-system, Segoe UI, PingFang SC, Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif", "flowchart": {"curve": "step", "nodeSpacing": 28, "rankSpacing": 46, "padding": 16, "wrappingWidth": 320}, "themeVariables": {"fontFamily": "Inter, -apple-system, Segoe UI, PingFang SC, Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif", "fontSize": "14px", "primaryColor": "#ffffff", "primaryTextColor": "#1f1f1f", "primaryBorderColor": "#cfcbc1", "lineColor": "#b9b5ab", "clusterBkg": "#faf9f6", "clusterBorder": "#e2dfd7", "edgeLabelBackground": "#ffffff", "titleColor": "#5a5a5a"}}}%%
@@ -55,7 +55,7 @@ flowchart TB
 |---|---|
 | One session writes the code and checks it, and misses its own mistakes | One agent sets direction and accepts, another writes the code, a third reviews |
 | Every ticket is closed, yet the product does not work | A ticket in the first batch takes real data through the whole product, however crudely; every later batch gets a trial run before review |
-| Review and rework never end | A finding counts only if it can be reproduced, rework is checked only where it changed, and it stops when nothing serious is new |
+| Review and rework never end | A finding has to be reproduced on the running code (risks to data and privacy are always checked), rework is reviewed only where it changed, and review ends when a round turns up nothing serious |
 | The interface matches the text but not what you had in mind | You try a working prototype and approve it before any ticket is written |
 | You have to keep asking how far along it is | The progress page shows it; the chat only brings decisions and results |
 
@@ -67,15 +67,15 @@ flowchart TB
 Both specs are in Chinese, which brings up the main limitation:
 
 > [!IMPORTANT]
-> The skills, command output, reports and progress page are written in Chinese for now, and so are the documents and issue comments they generate.
+> **Not ready for English-only teams yet.** The skills, their templates, command output, reports and progress page are written in Chinese. Some ticket fields are recognized only in Chinese: `工作类型: backend` picks the right model, while `Work type: backend` is silently ignored.
 
 ## Install
 
 **Before you start**
 
 - Node.js 22, version 22.20 or later, and the [GitHub CLI](https://cli.github.com/) (`gh`) 2.83 or later, logged in.
-- A GitHub repository you administer. Setup adds two labels, allows only merge commits, and turns on deleting branches after merge. If your team squashes, agree on this first.
-- The agent CLIs you plan to use, logged in. By default Codex writes and reviews code, and Claude Code reviews specs before dispatch. You can change all of that, but only Claude Code or pi can review specs, so you need at least one of the two or the check in step 4 fails.
+- A GitHub repository you administer. Setup adds up to four labels, allows only merge commits, and turns on deleting branches after merge. If your team squashes, agree on this first.
+- The agent CLIs you plan to use, logged in. By default Codex writes and reviews code, and Claude Code reviews specs before dispatch. You can reassign any of these, with one limit: only Claude Code or pi can review specs. You need at least one of the two, or the check in step 4 fails.
 
 **Four steps**
 
@@ -123,8 +123,8 @@ The first two steps use Matt Pocock's skills, the last two use `run-spec`. Which
 |---|---|---|
 | [`run-spec`](.claude/skills/run-spec/SKILL.md) | Runs a spec: picks tickets, dispatches, accepts, merges, trial-runs, reviews, opens the PR and writes the report | Required |
 | [`setup-run-spec`](.claude/skills/setup-run-spec/SKILL.md) | Connects a repository: role documents, configuration, labels | Required |
-| [`ui-design`](.claude/skills/ui-design/SKILL.md) | Interface design: decides how much the looks have to carry, then content, emphasis and style | For repositories with a UI |
-| [`verification`](.claude/skills/verification/SKILL.md) | Writes down how to start the real product, drive it and collect evidence | Optional |
+| [`ui-design`](.claude/skills/ui-design/SKILL.md) | Interface design: decides how much visual polish the screen needs, then content, emphasis and style | For repositories with a UI |
+| [`verification`](.claude/skills/verification/SKILL.md) | Writes down how to start the real product, use it as a user would, and collect evidence | Optional |
 
 ## Documentation
 
@@ -135,7 +135,7 @@ The rest is in Chinese: [the five principles](.claude/skills/run-spec/principles
 
 ## Credits
 
-- The writing style and ticket flow build on [Matt Pocock's skills](https://github.com/mattpocock/skills). The approach to verification borrows from pstack; see the [comparison notes](docs/research/pstack-notes.md).
+- The writing style and ticket flow build on [Matt Pocock's skills](https://github.com/mattpocock/skills). The approach to verification borrows from pstack, a plugin in [cursor/plugins](https://github.com/cursor/plugins); see the [comparison notes](docs/research/pstack-notes.md).
 - Split out of [video-studio](https://github.com/JinhaoFang/video-studio) with its history on 2026-10-31. Versions up to v3.1 were released there, and most `#` numbers in older commits refer to its issues.
 
 ## License
