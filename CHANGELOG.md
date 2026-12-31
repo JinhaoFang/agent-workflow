@@ -2,6 +2,10 @@
 
 Each version is a `workflow-v<N>` tag. Upgrade steps are in [docs/upgrading.md](docs/upgrading.md), and the reason behind each change is in the [observations](docs/observations/README.md). Those documents and the linked reports are in Chinese.
 
+## Unreleased
+
+- Fixed: the ticket conventions template now allows trial-run results in spec comments, as `run-spec` requires.
+
 ## workflow-v8.1 (2026-12-31)
 
 - **One real action in a prototype**: when a product relies on agents, a real agent carries out the action the user cares about most, on whatever the user asks at that moment. The rest may be preset.
