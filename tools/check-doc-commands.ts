@@ -2,7 +2,7 @@
  * Run `node tools/check-doc-commands.ts [repository-root]` to check documented
  * pnpm scripts/built-ins and literal repository-relative node entry files.
  * Scan backtick spans (including fenced commands) in Git-visible AGENTS.md,
- * README.md, CHANGELOG.md, docs/{README,roadmap}.md, docs/roles/, docs/agents/, and Markdown
+ * README.md, README.zh-CN.md, CONTRIBUTING.md, CHANGELOG.md, docs/{README,roadmap}.md, docs/roles/, docs/agents/, and Markdown
  * in .claude/skills/{run-spec,setup-run-spec}/. Skip missing documents, upgrade steps,
  * observations, research, reports and archive. Project scripts come from package.json;
  * the pnpm built-in snapshot is pinned separately below.
@@ -36,7 +36,15 @@ const builtins = new Set(
 );
 
 const isRuleDocument = (path: string): boolean =>
-  ["AGENTS.md", "README.md", "CHANGELOG.md", "docs/README.md", "docs/roadmap.md"].includes(path) ||
+  [
+    "AGENTS.md",
+    "README.md",
+    "README.zh-CN.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "docs/README.md",
+    "docs/roadmap.md",
+  ].includes(path) ||
   (path.endsWith(".md") &&
     (/^docs\/(?:roles|agents)\//.test(path) ||
       /^\.claude\/skills\/(?:run-spec|setup-run-spec)\//.test(path)));

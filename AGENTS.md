@@ -1,6 +1,6 @@
 # agent-workflow
 
-开发流程的方法层：设计负责人和工程负责人分工执行 spec 的两个技能 `run-spec`、`setup-run-spec`，以及方法的观察记录、评估和各版本汇报。别的仓库从本仓库的版本 tag 安装这两个技能，安装见 `README.md`，版本见 `CHANGELOG.md`。本仓库 2026-10-31 从 `JinhaoFang/video-studio` 抽出，之前的 issue 和 PR 都在那里。文档地图见 `docs/README.md`。
+面向全球 GitHub 用户的开源项目。开发流程的方法层：设计负责人和工程负责人分工执行 spec 的两个技能 `run-spec`、`setup-run-spec`，以及方法的观察记录、评估和各版本汇报。别的仓库从本仓库的版本 tag 安装这两个技能，安装见 `README.md`，版本见 `CHANGELOG.md`。本仓库 2026-10-31 从 `JinhaoFang/video-studio` 抽出，之前的 issue 和 PR 都在那里。文档地图见 `docs/README.md`。
 
 ## 角色
 
@@ -24,7 +24,7 @@
 
 ## 共同规则
 
-- 文档、汇报、提交、spec 和评论用中文；文件名、目录名、代码标识符用英文。
+- 给使用者看的 `README.md`、`CONTRIBUTING.md`、`CHANGELOG.md` 用英文，中文读者另有 `README.zh-CN.md`，两份 README 一起改。其余文档、汇报、提交、spec 和评论用中文；文件名、目录名、代码标识符用英文。
 - 代码文件只在文件头部写一段集中说明（做什么、怎么用、待定事项），正文不写注释。
 - 提交只 `git add` 具体文件，用 `git commit -m "<标题>" -m "<正文>" -m "<尾注>" -- <路径…>`，每个 `-m` 是一段。提交信息的格式：
 
@@ -60,7 +60,7 @@
 | `docs/research/` | 规则判定标准、对照和调研 | 设计 |
 | `docs/archive/` | 早期材料，只作记录，不再更新 | 设计 |
 | `docs/reports/` | 各 spec 和各版本的汇报 | 设计 |
-| `README.md`、`CHANGELOG.md`、`docs/upgrading.md` | 给使用者看的：怎么装和用、每版改了什么、怎么升级 | 设计 |
+| `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`CHANGELOG.md`、`docs/upgrading.md`、`LICENSE` | 给使用者看的：怎么装和用、怎么参与、每版改了什么、怎么升级 | 设计 |
 | `AGENTS.md`、`docs/roles/`、`docs/agents/`、`docs/roadmap.md` | 本仓库的规则、配置和路线图 | 设计 |
 | `tools/`、`package.json`、`.githooks/`、`.github/` | 护栏：验证、提交信息检查、本机 CI | 工程 |
 

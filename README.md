@@ -1,57 +1,43 @@
 # agent-workflow
 
-让 coding agent 按流程把一件大活做完。你和一个 agent 定方向，它把活拆成工单，派给别的 agent 去做，自己验收、合并、试跑、找人审查，最后交给你一个 PR 和一份汇报。
+**Skills that let coding agents carry a large piece of work from idea to pull request.**
 
-它是几个装进你仓库的技能（skill）。要做的事写成一个 GitHub issue，叫 spec；拆出来的工单是挂在它下面的子 issue。和你对话的可以是 Claude Code、Codex 或 pi，干活的还可以是 agy，哪个活用哪个 agent 和模型由你配。
+English · [简体中文](README.zh-CN.md)
 
-![进展页：上面是做了多少张工单，左边是刚发生的事，右边是每个席位用的模型和在不在做](docs/assets/progress.webp)
+You settle the direction with one agent. It splits the work into tickets, hands them to other agents, then accepts, merges, trial-runs and reviews what comes back. You get one pull request and a report.
 
-*本机进展页。派发第一张工单时自动启动，打开就知道做到哪了。*
-
-## 它解决什么
-
-| 常见的麻烦 | 这里的做法 |
-|---|---|
-| 同一个会话又写又验，错了自己看不出来 | 定方向和验收的是一个 agent，写代码的是另一个，审查再换一个 |
-| 工单全关了，真用起来走不通 | 第一批工单里就有一张用真实数据把产品从头走到尾，哪怕每一段都很简陋；之后每批都先试跑，再审查 |
-| 审查和返工没完没了 | 问题要跑得出来才算，返工只看改过的地方，没有新的严重问题就停 |
-| 界面照文字做出来，不是你要的 | 先做能操作的原型，你确认了才拆工单 |
-| 不知道做到哪了，得一直问 | 看进展页；聊天里只报要你决定的事和阶段结果 |
-
-[video-studio](https://github.com/JinhaoFang/video-studio) 的 65 秒动画短片《雨后》就是这样做的：37 张工单，大约一天。真的 spec 长什么样，看[它的 issue](https://github.com/JinhaoFang/video-studio/issues/168)。
-
-## 一个 spec 怎么走完
+It installs into your repository as a few agent skills. The work is written up as a GitHub issue, called a spec, and its tickets are sub-issues. You can talk to Claude Code, Codex or pi; the agents doing the work can also be agy. You choose which agent and model takes which job.
 
 ```mermaid
 %%{init: {"theme": "base", "fontFamily": "Inter, -apple-system, Segoe UI, PingFang SC, Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif", "flowchart": {"curve": "step", "nodeSpacing": 28, "rankSpacing": 46, "padding": 16, "wrappingWidth": 320}, "themeVariables": {"fontFamily": "Inter, -apple-system, Segoe UI, PingFang SC, Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif", "fontSize": "14px", "primaryColor": "#ffffff", "primaryTextColor": "#1f1f1f", "primaryBorderColor": "#cfcbc1", "lineColor": "#b9b5ab", "clusterBkg": "#faf9f6", "clusterBorder": "#e2dfd7", "edgeLabelBackground": "#ffffff", "titleColor": "#5a5a5a"}}}%%
 flowchart TB
-  subgraph a["先定好"]
+  subgraph a["Decide first"]
     direction LR
-    you1("`**你：定方向**
-    要做成什么，怎么算成`")
-    proto("`**你：看原型**
-    有界面的才需要`")
-    plan("`**拆工单**
-    第一批就走通全程`")
+    you1("`**You: set the direction**
+    what to build, how to judge it`")
+    proto("`**You: try the prototype**
+    only when there is a UI`")
+    plan("`**Split into tickets**
+    the first batch runs end to end`")
     you1 --> proto --> plan
   end
-  subgraph b["一批一批做"]
+  subgraph b["Build in batches"]
     direction LR
-    work("`**派发**
-    几个 agent 同时做`")
-    land("`**验收、合并**
-    逐张验收，合进 spec 分支`")
-    trial("`**试跑、审查**
-    用真实数据走一遍`")
+    work("`**Dispatch**
+    several agents at once`")
+    land("`**Accept and merge**
+    each ticket, into the spec branch`")
+    trial("`**Trial run, then review**
+    on real data`")
     work --> land --> trial
-    trial -. "没走通，或还有严重问题" .-> work
+    trial -. "serious problems left" .-> work
   end
-  subgraph c["交给你"]
+  subgraph c["Hand over"]
     direction LR
-    rep("`**PR 和汇报**
-    做成了什么，还剩什么`")
-    you2("`**你：合并到 main**
-    不满意就退回去改`")
+    rep("`**PR and report**
+    what works, what is left`")
+    you2("`**You: merge to main**
+    or send it back`")
     rep --> you2
   end
   a --> b --> c
@@ -61,19 +47,39 @@ flowchart TB
   class a,b,c row
 ```
 
-*蓝色的三步等你，其余由 agent 推进。花钱、难回头或会改变范围的事，会停下来问你。*
+*The three blue steps wait for you; agents do the rest. They stop and ask before anything that costs money, is hard to undo, or changes the scope.*
 
-## 安装
+## What it fixes
 
-**先准备好**
+| The usual trouble | What happens here |
+|---|---|
+| One session writes the code and checks it, and misses its own mistakes | One agent sets direction and accepts, another writes the code, a third reviews |
+| Every ticket is closed, yet the product does not work | A ticket in the first batch takes real data through the whole product, however crudely; every later batch gets a trial run before review |
+| Review and rework never end | A finding counts only if it can be reproduced, rework is checked only where it changed, and it stops when nothing serious is new |
+| The interface matches the text but not what you had in mind | You try a working prototype and approve it before any ticket is written |
+| You have to keep asking how far along it is | The progress page shows it; the chat only brings decisions and results |
 
-- Node.js 22，22.20 以上；[GitHub CLI](https://cli.github.com/)（`gh`）2.83 以上，已经登录。
-- 一个 GitHub 仓库，你有管理权限。接入时会建两个标签，并把合并方式改成只允许 merge commit、合并后自动删分支。团队习惯用 squash 的，先商量好再装。
-- 要用的 agent 命令行，已经登录。默认由 Codex 写代码和审查，Claude Code 负责派发前审 spec。都可以换，但审 spec 的只能是 Claude Code 或 pi，所以这两个里至少要有一个，否则第 4 步的自检通不过。
+## Real runs
 
-**四步**
+- **A film.** [*After the Rain*](https://github.com/JinhaoFang/video-studio), a 65-second animated short drawn and scored entirely in code: 37 tickets in about a day. [Spec](https://github.com/JinhaoFang/video-studio/issues/168)
+- **This repository.** Version 8 of these skills was built with the skills themselves: 26 tickets in under a day. [Spec](https://github.com/JinhaoFang/agent-workflow/issues/85), [pull request](https://github.com/JinhaoFang/agent-workflow/pull/96)
 
-1. 在你的仓库根目录装技能：
+Both specs are in Chinese, which brings up the main limitation:
+
+> [!IMPORTANT]
+> The skills, command output, reports and progress page are written in Chinese for now, and so are the documents and issue comments they generate.
+
+## Install
+
+**Before you start**
+
+- Node.js 22, version 22.20 or later, and the [GitHub CLI](https://cli.github.com/) (`gh`) 2.83 or later, logged in.
+- A GitHub repository you administer. Setup adds two labels, allows only merge commits, and turns on deleting branches after merge. If your team squashes, agree on this first.
+- The agent CLIs you plan to use, logged in. By default Codex writes and reviews code, and Claude Code reviews specs before dispatch. You can change all of that, but only Claude Code or pi can review specs, so you need at least one of the two or the check in step 4 fails.
+
+**Four steps**
+
+1. Install the skills from the root of your repository:
 
    ```bash
    npx skills add mattpocock/skills -a claude-code -a codex -y \
@@ -84,58 +90,54 @@ flowchart TB
      --skill run-spec --skill setup-run-spec
    ```
 
-2. 在 agent 里运行 `/setup-matt-pocock-skills`，工单系统选 GitHub。
-3. 再运行 `/setup-run-spec`。它读懂你的仓库，把角色文档和配置的草稿给你看，你同意了才写，最后开一个 PR 给你合并。
-4. 自检，最后一行是“自检结束：全部通过”就装好了：
+2. In your agent, run `/setup-matt-pocock-skills` and choose GitHub as the issue tracker.
+3. Run `/setup-run-spec`. It studies your repository, shows you drafts of the role documents and configuration, writes them once you agree, and opens a pull request for you to merge.
+4. Run the self-check. You are done when the last line reads `自检结束：全部通过。` (all checks passed):
 
    ```bash
    node .claude/skills/run-spec/scripts/tickets.ts doctor
    ```
 
-**要知道的**
+**Good to know**
 
-- 第 3 步做完之前先别提交。它会写好 `.gitignore`，之后技能文件不进 git，进 git 的是 `skills-lock.json` 和生成的文档、配置。换一台机器要重装一次技能。
-- 斜杠命令是 Claude Code 的写法。Codex 里写 `$setup-run-spec`，pi 里写 `/skill:setup-run-spec`。
-- 有界面的仓库，第二条命令加上 `--skill ui-design`；想让实测有固定办法的加上 `--skill verification`。
-- `-a claude-code` 要留着，脚本路径以它为准；不用 Codex 的可以去掉 `-a codex`。
-- `#workflow-v8` 是版本标签，装好以后不会跟着 `main` 变。升级见 [docs/upgrading.md](docs/upgrading.md)。
+- Do not commit until step 3 is finished. It sets up `.gitignore` so that skill files stay out of git; what you commit is `skills-lock.json` plus the generated documents and configuration. On another machine, install the skills again.
+- Slash commands are written the Claude Code way. In Codex type `$setup-run-spec`, in pi `/skill:setup-run-spec`.
+- If your repository has a UI, add `--skill ui-design` to the second command. Add `--skill verification` for a repeatable way to test the real product.
+- Keep `-a claude-code`, because the script paths depend on it. Drop `-a codex` if you do not use Codex.
+- `#workflow-v8` is a version tag, so your copy does not move with `main`. To upgrade, see [docs/upgrading.md](docs/upgrading.md) (in Chinese).
 
-## 日常使用
+## Daily use
 
-1. 和 agent 聊清楚要做什么：`/grill-with-docs`。
-2. 写成 spec、拆成工单：`/to-spec`、`/to-tickets`。
-3. 对它说“执行 spec #12”，`#12` 是 spec 那个 issue 的号。它从选工单一直做到开 PR；工单只合进 `spec/12-…` 分支，`main` 由你合并。
-4. 想看进度，打开 <http://127.0.0.1:47185/>。
+1. Talk through what you want to build: `/grill-with-docs`.
+2. Turn it into a spec and tickets: `/to-spec`, then `/to-tickets`.
+3. Say "run spec #12", where `#12` is the spec's issue number. The agent goes from picking tickets to opening the pull request. Tickets merge only into the `spec/12-…` branch; `main` is yours to merge.
+4. To see progress, open <http://127.0.0.1:47185/>. The page starts by itself when the first ticket is dispatched.
 
-前两步用的是 Matt Pocock 的技能，后两步用本仓库的 `run-spec`。哪个角色用哪个 agent 和模型，写在你自己的 `~/.config/agent-workflow/seats.json`，写法见 [seats.md](.claude/skills/setup-run-spec/seats.md)。
+![Local progress page: tickets finished at the top, recent events on the left, each seat's agent, model and status on the right](docs/assets/progress.webp)
 
-## 技能
+The first two steps use Matt Pocock's skills, the last two use `run-spec`. Which agent and model takes which role is set in your own `~/.config/agent-workflow/seats.json`; the format is in [seats.md](.claude/skills/setup-run-spec/seats.md).
 
-| 技能 | 做什么 | |
+## Skills
+
+| Skill | What it does | |
 |---|---|---|
-| [`run-spec`](.claude/skills/run-spec/SKILL.md) | 执行 spec：选工单、派发、验收、合并、试跑、审查、开 PR、写汇报 | 必装 |
-| [`setup-run-spec`](.claude/skills/setup-run-spec/SKILL.md) | 把流程接进一个仓库：角色文档、配置、标签 | 必装 |
-| [`ui-design`](.claude/skills/ui-design/SKILL.md) | 设计界面：先判断这个界面要多好看才合适，再定内容、主次和样子 | 有界面的仓库 |
-| [`verification`](.claude/skills/verification/SKILL.md) | 给仓库写一份实测办法：怎么启动、怎么操作、怎么取证 | 可选 |
+| [`run-spec`](.claude/skills/run-spec/SKILL.md) | Runs a spec: picks tickets, dispatches, accepts, merges, trial-runs, reviews, opens the PR and writes the report | Required |
+| [`setup-run-spec`](.claude/skills/setup-run-spec/SKILL.md) | Connects a repository: role documents, configuration, labels | Required |
+| [`ui-design`](.claude/skills/ui-design/SKILL.md) | Interface design: decides how much the looks have to carry, then content, emphasis and style | For repositories with a UI |
+| [`verification`](.claude/skills/verification/SKILL.md) | Writes down how to start the real product, drive it and collect evidence | Optional |
 
-## 文档
+## Documentation
 
-- [CHANGELOG](CHANGELOG.md)：每个版本改了什么。
-- [升级步骤](docs/upgrading.md)：从旧版本升级要做的事。
-- [五条思路](.claude/skills/run-spec/principles.md)：流程背后的判断，步骤没写到时照它推断。
-- [观察记录](docs/observations/README.md)：每条规则是从哪次真实使用里来的。
-- [文档地图](docs/README.md)：其余文档都在这里找。
+- [Changelog](CHANGELOG.md): what changed in each version.
+- [Contributing](CONTRIBUTING.md): how to report a problem or send a change.
 
-## 参与修改
+The rest is in Chinese: [the five principles](.claude/skills/run-spec/principles.md) behind the process, the [observations](docs/observations/README.md) each rule came from, and the [documentation map](docs/README.md).
 
-```bash
-pnpm install
-pnpm verify
-```
+## Credits
 
-改之前先读 [AGENTS.md](AGENTS.md)。这里不直接加规则：先记下观察，分析原因，再选最轻的改法。
+- The writing style and ticket flow build on [Matt Pocock's skills](https://github.com/mattpocock/skills). The approach to verification borrows from pstack; see the [comparison notes](docs/research/pstack-notes.md).
+- Split out of [video-studio](https://github.com/JinhaoFang/video-studio) with its history on 2026-10-31. Versions up to v3.1 were released there, and most `#` numbers in older commits refer to its issues.
 
-## 来源
+## License
 
-- 写法和工单流程以 [Matt Pocock 的技能](https://github.com/mattpocock/skills) 为基础；验证的思路借鉴了 pstack，见[对照记录](docs/research/pstack-notes.md)。
-- 2026-10-31 从 [video-studio](https://github.com/JinhaoFang/video-studio) 带着历史抽出，v3.1 及以前在那边发布。更早的提交里写的 `#号` 多数指那边的 issue。
+[MIT](LICENSE)

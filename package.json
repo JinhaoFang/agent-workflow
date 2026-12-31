@@ -2,7 +2,12 @@
   "name": "agent-workflow",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "description": "Agent skills that carry a large piece of work from idea to pull request: spec, tickets, dispatch, acceptance, trial run, review.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JinhaoFang/agent-workflow.git"
+  },
+  "license": "MIT",
   "packageManager": "pnpm@10.34.6",
   "engines": {
     "node": ">=22.18.0"

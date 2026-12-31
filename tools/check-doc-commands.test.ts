@@ -192,6 +192,9 @@ test("rule scope includes only repository rules and both owned skill directories
   const paths = [
     "AGENTS.md",
     "README.md",
+    "README.zh-CN.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
     "docs/README.md",
     "docs/roadmap.md",
     "docs/roles/design.md",

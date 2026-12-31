@@ -1,10 +1,10 @@
 # 文档地图
 
-第一次来先看 [README](../README.md)。新开的会话从 [roadmap.md](roadmap.md) 看起。
+第一次来先看 [README](../README.zh-CN.md)。新开的会话从 [roadmap.md](roadmap.md) 看起。
 
 | 想知道 | 看哪里 |
 |---|---|
-| 这是什么、怎么装、怎么用 | [README](../README.md) |
+| 这是什么、怎么装、怎么用 | [README](../README.zh-CN.md)，英文版是[首页](../README.md) |
 | 每个版本改了什么，怎么升级 | [CHANGELOG](../CHANGELOG.md)、[upgrading.md](upgrading.md) |
 | 目标、已定的决策、下一步 | [roadmap.md](roadmap.md) |
 | 在本仓库干活的规则 | [AGENTS.md](../AGENTS.md)、[roles/](roles/) |

@@ -4,7 +4,7 @@
 
 每次都要做的三步：
 
-1. 在目标仓库根目录重跑 [README](../README.md#安装) 的第二条安装命令，换成新的版本号。
+1. 在目标仓库根目录重跑 [README](../README.zh-CN.md#安装) 的第二条安装命令，换成新的版本号。
 2. 运行 `node .claude/skills/run-spec/scripts/tickets.ts doctor`，全部通过再继续。
 3. 提交 `skills-lock.json` 里变了的几项。安装器会顺手改动别的条目和锁文件的 `version`，只留这几项的变化，其余还原。在 worktree 里装的，合并后在主工作区也装一次。
 
