@@ -9,6 +9,7 @@
  * Shared parsing and diagnostics dispatch commands locally so
  * copying this skill needs no repository helpers or dependencies.
  */
+import { progressCommand } from "./progress/server.ts";
 import { cleanupCommand } from "./cleanup.ts";
 import { scorecardCommand } from "./scorecard.ts";
 import { landCommand } from "./land.ts";
@@ -23,10 +24,12 @@ import { reviewCommand } from "./review.ts";
 import { reviewSpecCommand } from "./review-spec.ts";
 import { slotsCommand } from "./slots.ts";
 import { runCommand } from "./run.ts";
+import { probeTestsCommand } from "./probe-tests.ts";
 import { reportCheckCommand } from "./report-check.ts";
 import { reportError, runCommands, type Command } from "./shared.ts";
 
 const commands: Record<string, Command> = {
+  progress: progressCommand,
   doctor: doctorCommand,
   scorecard: scorecardCommand,
   cleanup: cleanupCommand,
@@ -41,10 +44,12 @@ const commands: Record<string, Command> = {
   review: reviewCommand,
   "review-spec": reviewSpecCommand,
   run: runCommand,
+  "probe-tests": probeTestsCommand,
   "report-check": reportCheckCommand,
 };
 
 try {
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"]) delete process.env[key];
   await runCommands(commands);
 } catch (error) {
   reportError(error);

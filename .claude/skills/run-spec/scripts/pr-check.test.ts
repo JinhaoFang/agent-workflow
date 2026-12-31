@@ -78,6 +78,7 @@ else process.exitCode = Number(process.env.PR_CHECK_FIXTURE_EXIT);
       env: {
         ...process.env,
         PATH: `${bin}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         PR_CHECK_FIXTURE_CALL: call,
         PR_CHECK_FIXTURE_EXIT: String(status),
         PR_CHECK_FIXTURE_SIGNAL: signal ? "1" : "0",
@@ -111,7 +112,8 @@ test("pr-check runs default gh and configured make arrays with the exact exit co
           ? ["ci-local", "PR=93"]
           : ["pr", "checks", "93", "--watch"];
         assert.deepEqual(result.call, { cwd: f.root, args });
-        assert.equal(result.stdout, `检查参数：${JSON.stringify(args)}\n`);
+        const entry = JSON.parse(readFileSync(join(f.root, ".codex-runs/verification.jsonl"), "utf8").trimEnd().split("\n").at(-1)!);
+        assert.equal(result.stdout, `检查参数：${JSON.stringify(args)}\n` + (status ? `出错：失败用例：未识别；完整日志：${entry.verification.logPath}\n` : ""));
         assert.equal(result.stderr, "检查诊断：本机模拟输出\n");
         const directory = process.env.TICKET_82_EVIDENCE;
         if (directory) {

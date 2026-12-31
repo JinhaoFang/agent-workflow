@@ -6,6 +6,6 @@
   "symlinkDirectories": [".agents"],
   "acceptanceRoot": "out/qa",
   "codexSandbox": "danger-full-access",
-  "workTypes": { "前端": "汇报模板等 HTML 页面" },
+  "workTypes": { "前端": "汇报模板等 HTML 页面", "试跑": "以使用者的身份从真实入口走目标场景" },
   "prCheckCommand": ["pnpm", "ci:local", "{pr}"]
 }

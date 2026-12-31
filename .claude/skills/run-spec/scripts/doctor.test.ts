@@ -1381,6 +1381,20 @@ console.log(JSON.stringify({status:bad?'ERROR':'SUCCESS',error:bad?'invalid sele
   } finally { f.cleanup(); }
 });
 
+test("doctor 仅在工作类型缺少试跑时提示仓库词表的写法", () => {
+  const f = fixture();
+  try {
+    const hint = /提示：.*docs\/agents\/run-spec\.json.*workTypes.*"试跑"\s*:\s*"[^"]+"/;
+    const missing = f.run();
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.match(missing.stdout, hint);
+    f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, workTypes: { 试跑: "真实入口" } }));
+    const configured = f.run();
+    assert.equal(configured.status, 0, configured.stderr);
+    assert.doesNotMatch(configured.stdout, hint);
+  } finally { f.cleanup(); }
+});
+
 test("doctor 仅提示缺个人配置和 agy 文件超 24000 字节，边界按字节检查", () => {
   const f = fixture();
   try {

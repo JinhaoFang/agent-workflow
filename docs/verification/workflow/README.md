@@ -4,7 +4,7 @@
 
 ## 启动
 
-这些产物都是短命命令或独立 HTML，没有服务、端口、登录页面和构建步骤。需要 Node >= 22.18，脚本直接由 Node 执行。安装需要 git、tar；安装和派发自检还需要 gh >= 2.83、真实 GitHub 读取权限，以及席位配置使用的框架 CLI；汇报需要本机 Chromium。
+除本机进展页（`tickets.ts progress --help`）外，验证对象是短命命令或独立 HTML，没有服务、端口、登录页面和构建步骤。需要 Node >= 22.18，脚本直接由 Node 执行。安装需要 git、tar；安装和派发自检还需要 gh >= 2.83、真实 GitHub 读取权限，以及席位配置使用的框架 CLI；汇报需要本机 Chromium。
 
 先选本次独立的证据目录，`manual` 是可直接使用的名字；重跑时换一个未用过的名字。工单指定验收目录时用工单目录替换该变量，例如 #42 使用 `export WORKFLOW_EVIDENCE_ROOT="$PWD/out/qa/spec-23/42"`。
 
@@ -14,7 +14,7 @@ export WORKFLOW_EVIDENCE_ROOT="$PWD/out/verification/workflow/manual"
 ./docs/verification/workflow/record.mjs --out "$WORKFLOW_EVIDENCE_ROOT/startup/git" -- git status --short --branch
 ```
 
-Node 版本满足要求、git 输出当前目标分支、两条命令退出 0，才算启动完成。没有后台实例；依赖已装好时无需再装。本入口不运行完整验证，开发静态检查用参数数组 `["pnpm", "verify", "--static"]`，完整验证由 `land` 运行。
+Node 版本满足要求、git 输出当前目标分支、两条命令退出 0，才算启动完成。本入口不自动启动后台实例；依赖已装好时无需再装。本入口不运行完整验证，开发静态检查用参数数组 `["pnpm", "verify", "--static"]`，完整验证由 `land` 运行。
 
 ## 自检
 

@@ -54,6 +54,7 @@ export type RunningDispatch = {
   started: number;
   pid: number;
   agentPid?: number;
+  events?: string;
   framework: string;
   ended?: boolean;
   interrupted?: boolean;
@@ -90,6 +91,7 @@ export const runningDispatches = (): RunningDispatch[] => {
           repo: event.repo,
           started: event.started,
           pid: event.pid,
+          events: typeof event.events === "string" && isAbsolute(event.events) ? event.events : undefined,
           framework: event.framework ?? event.agent ?? "codex",
         });
     } else {

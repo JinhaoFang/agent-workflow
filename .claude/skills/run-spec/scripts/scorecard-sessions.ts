@@ -9,7 +9,8 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { claudeTokens, codexSessions, inWindow, jsonLines, lane, minutes, read, sessionTokens, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
+import { statRows } from "./scorecard-input.ts";
+import { claudeTokens, codexSessions, inWindow, lane, minutes, sessionTokens, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
 
 const eventUsage = (events: Json[], sidechain: boolean): Tokens | null => {
   const messages = new Map<string, Json>();
@@ -20,7 +21,7 @@ const eventUsage = (events: Json[], sidechain: boolean): Tokens | null => {
 };
 
 const analyze = (events: Json[]) => {
-  const content = (event: Json): Json[] => typeof event.message?.content === "string" ? [{ type: "text", text: event.message.content }] : event.message?.content ?? [];
+  const content = (event: Json): Json[] => event.message?.content ?? [];
   const conversationKey = (event: Json) => event.sessionId ?? event.sourcePath;
   const main = events.filter((event) => !event.isSidechain && (!event.isMeta || event.origin?.kind === "human") && ["user", "assistant"].includes(event.type) && timestamp(event.timestamp));
   const questions = new Set(main.flatMap((event) => event.type === "assistant" ? content(event)
@@ -31,7 +32,7 @@ const analyze = (events: Json[]) => {
     if (event.origin?.kind !== undefined) return event.origin.kind === "human";
     if (event.isMeta || event.isSynthetic) return false;
     return content(event).some((item) =>
-      (item.type === "text" && item.text?.trim() && !/^\s*<(?:task-notification|system-reminder|local-command|command-name)/.test(item.text)) ||
+      (item.type === "text" && item.humanText) ||
       (item.type === "tool_result" && questions.has(`${conversationKey(event)}:${item.tool_use_id}`)));
   };
   const director: Span[] = [];
@@ -47,7 +48,7 @@ const analyze = (events: Json[]) => {
       if (human(current)) {
         const reply = conversation.slice(0, index).reverse().find((event) => event.type === "assistant" &&
           (content(event).some((item) => item.type === "tool_use" && item.name === "AskUserQuestion") ||
-            (content(event).some((item) => item.type === "text" && item.text?.trim()) && !content(event).some((item) => item.type === "tool_use"))));
+            (content(event).some((item) => item.type === "text" && item.hasText) && !content(event).some((item) => item.type === "tool_use"))));
         const wait = reply ? span(reply.timestamp, current.timestamp) : null;
         if (wait && minutes(wait) > 10 && !conversation.slice(conversation.indexOf(reply!) + 1, index).some((event) => event.type === "assistant" || human(event)))
           (minutes(wait) > 45 ? pauses : waiting).push(wait);
@@ -60,8 +61,8 @@ const analyze = (events: Json[]) => {
     cutoffAt: events.map((event) => timestamp(event.timestamp)).filter((at): at is string => at !== null).sort().at(-1) ?? null };
 };
 
-const content = (value: unknown): Json[] => typeof value === "string" ? [{ type: "text", text: value }] : Array.isArray(value) ? value.map((part) => ({ ...part, type: ["input_text", "output_text"].includes(part.type) ? "text" : part.type === "toolCall" ? "tool_use" : part.type })) : [];
-const injected = (parts: Json[]) => parts.some((part) => typeof part.text === "string" && /^\s*(?:# AGENTS\.md instructions for |<(?:environment_context|INSTRUCTIONS|task-notification|system-reminder|turn_aborted)|This is a summary of the conversation|The following is a summary)/.test(part.text));
+const content = (value: Json[] = []): Json[] => value.map((part) => ({ ...part, type: ["input_text", "output_text"].includes(part.type) ? "text" : part.type === "toolCall" ? "tool_use" : part.type }));
+const injected = (parts: Json[]) => parts.some((part) => part.injected);
 const tokenUsage = (tokens: Tokens | null) => tokens ? { input_tokens: tokens.inputTokens - tokens.cachedInputTokens, cache_read_input_tokens: tokens.cachedInputTokens, output_tokens: tokens.outputTokens } : undefined;
 const piTokens = (usage: Json | undefined): Tokens | null => {
   const counts = [usage?.input, usage?.cacheRead ?? 0, usage?.cacheWrite ?? 0, usage?.output];
@@ -155,7 +156,7 @@ export const mainSessions = (paths: string[], options: SessionOptions = {}) => {
       }
       throw new Error(`主会话文件不存在：${path}`);
     }
-    const rows = jsonLines(read(path));
+    const rows = [...statRows(path, "session", true)];
     const codex = rows.find((event) => event.type === "session_meta");
     const pi = rows.find((event) => event.type === "session");
     const framework = codex ? "codex" : pi ? "pi" : rows.some((event) => event.created_at && ["USER_INPUT", "PLANNER_RESPONSE", "GENERIC"].includes(event.type)) ? "agy" : rows.some((event) => ["user", "assistant"].includes(event.type) && event.message) ? "claude" : null;
@@ -182,10 +183,9 @@ export const mainSessions = (paths: string[], options: SessionOptions = {}) => {
           invokedAt = timestamp(row.created_at);
         }
         if (!pending) continue;
-        const text = row.type === "GENERIC" ? String(row.content ?? "") : JSON.stringify((row.tool_calls ?? []).filter((call: Json) => call.name === "invoke_subagent").map((call: Json) => call.args));
-        for (const match of text.matchAll(/["']?conversationId["']?\s*[:=]\s*["']([A-Za-z0-9-]+)["']/g)) {
+        for (const id of row.conversationIds ?? []) {
           linked = true;
-          const child = transcript(join(brain, match[1]));
+          const child = transcript(join(brain, id));
           if (child !== path) addChild(child, invokedAt);
           else if (beforeCutoff(invokedAt)) childFailures.push(`agy 子代理关联指向自身：${path}`);
         }
@@ -209,7 +209,7 @@ export const mainSessions = (paths: string[], options: SessionOptions = {}) => {
     const child = childSessions.has(session);
     const merged = new Map<string, Json>();
     const eventKey = (row: Json) => {
-      const identity = framework === "agy" && row.step_index !== undefined ? `${row.step_index}:${row.source}:${row.type}:${timestamp(row.created_at)}` : row.uuid ?? row.id ?? row.payload?.id ?? JSON.stringify(row);
+      const identity = framework === "agy" && row.step_index !== undefined ? `${row.step_index}:${row.source}:${row.type}:${timestamp(row.created_at)}` : row.uuid ?? row.id ?? row.payload?.id ?? row.fallbackKey;
       return `${row.isSidechain ? row.agentId ?? "sidechain" : "main"}:${identity}`;
     };
     for (const file of files) for (const row of file.rows) {
@@ -248,13 +248,7 @@ export const mainSessions = (paths: string[], options: SessionOptions = {}) => {
         const question = /(?:^|\.)request_user_input(?:_async)?$/.test(item.name ?? "");
         events.push({ ...base, type: "assistant", message: { content: [{ type: "tool_use", id: callId, name: question ? "AskUserQuestion" : item.name ?? item.type }] } });
       } else if (["function_call_output", "custom_tool_call_output"].includes(item?.type)) {
-        let answered = false;
-        if (/(?:^|\.)request_user_input$/.test(calls.get(item.call_id) ?? "")) {
-          try {
-            answered = Object.values(JSON.parse(item.output).answers ?? {}).some((answer) =>
-              answer && typeof answer === "object" && Array.isArray((answer as Json).answers) && (answer as Json).answers.some((text: unknown) => typeof text === "string" && text.trim()));
-          } catch { answered = false; }
-        }
+        const answered = item.answered && /(?:^|\.)request_user_input$/.test(calls.get(item.call_id) ?? "");
         events.push({ ...base, type: "user", isSynthetic: !answered, message: { content: [{ type: "tool_result", tool_use_id: item.call_id }] } });
       } else if (item?.type === "reasoning") events.push({ ...base, type: "assistant", message: { content: [] } });
     }

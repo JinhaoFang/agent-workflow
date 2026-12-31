@@ -5,9 +5,10 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 
 const cli = join(import.meta.dirname, "tickets.ts");
@@ -57,6 +58,7 @@ const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('fixture codex'); process.exit(0); }
 const prompt = fs.readFileSync(0, 'utf8');
 fs.appendFileSync(path.join(process.env.RUN_FIXTURE, 'agents.jsonl'), JSON.stringify({agent:'codex',args,prompt,cwd:process.cwd()}) + '\\n');
+if (process.env.PROBE_WORKTREE) require(process.env.PROBE_WORKTREE);
 fs.writeFileSync(args[args.indexOf('-o')+1], '审查通过');
 for (const event of [{type:'thread.started',thread_id:'fixture'}, {type:'turn.completed',model:'actual-codex',usage:{input_tokens:100,cached_input_tokens:20,output_tokens:30}}]) console.log(JSON.stringify(event));
 if (process.env.FAIL_CODEX) process.exit(7);
@@ -95,6 +97,252 @@ if (process.env.FAIL_PI) { console.error('fixture failure'); process.exitCode = 
   return { base, root, tree, xdg, bin, env, run, calls, seats, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 };
 
+const refScenario = (f: ReturnType<typeof fixture>) => {
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", args, { cwd: f.root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  writeFileSync(join(f.root, "version"), "指定版本");
+  git("add", "AGENTS.md", "docs/roles/engineering.md", "version");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "指定版本");
+  const commit = git("rev-parse", "HEAD");
+  git("branch", "target", commit);
+  writeFileSync(join(f.root, "version"), "主工作区未提交内容");
+  mkdirSync(join(f.root, "assets"));
+  const configFile = join(f.tree, "docs/agents/run-spec.json");
+  const install = join(f.base, "install.cjs");
+  writeFileSync(install, `
+const fs = require('node:fs');
+const path = require('node:path');
+const cwd = process.cwd();
+fs.writeFileSync('installed', [fs.readFileSync('version', 'utf8'), fs.realpathSync('assets'), process.env.SHARED_ROOT].join('\\n'));
+fs.writeFileSync(path.join(process.env.RUN_FIXTURE, 'install-cwd'), cwd);
+if (process.env.HOLD === 'install') setInterval(() => {}, 1000);
+if (process.env.FAIL_INSTALL) { console.error('安装测试失败详情'); process.exit(23); }
+`);
+  writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, "utf8")), installCommand: [process.execPath, install], symlinkDirectories: ["assets"], verificationEnv: { SHARED_ROOT: "{mainRoot}" } }));
+  const probe = join(f.base, "probe.cjs");
+  writeFileSync(probe, `
+const fs = require('node:fs');
+const path = require('node:path');
+const git = (...args) => require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();
+const data = { cwd: process.cwd(), commit: git('rev-parse','HEAD'), branch: git('branch','--show-current'), install: fs.readFileSync('installed','utf8'), env: process.env.SHARED_ROOT };
+fs.appendFileSync(path.join(process.env.RUN_FIXTURE,'trees.jsonl'),JSON.stringify(data)+'\\n');
+fs.mkdirSync('out/qa/probe', {recursive:true});
+fs.writeFileSync('out/qa/probe/result', process.cwd());
+if (process.platform !== 'win32') fs.symlinkSync(process.env.RUN_FIXTURE, 'out/qa/outside');
+fs.writeFileSync('scratch', '不应带回');
+if (process.env.BLOCK_COLLECTION) fs.writeFileSync(path.join(process.env.SHARED_ROOT, 'out'), '保留');
+if (process.env.HOLD === 'agent') setInterval(() => {}, 1000);
+`);
+  return { git, commit, env: { PROBE_WORKTREE: probe, TMPDIR: f.base, TEMP: f.base, TMP: f.base }, before: git("worktree", "list", "--porcelain") };
+};
+
+test("run --ref 固定目标提交，多模型分别安装、归集证据、关联评分表；预览不写", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    f.seats({ seats: { review: { default: [{ agent: "codex", model: "first" }, { agent: "codex", model: "second" }] } } });
+    rmSync(join(f.tree, "docs/roles/engineering.md"));
+    writeFileSync(join(f.tree, "brief.txt"), "未提交的审查说明");
+    const args = ["run", "brief.txt", "--ref", "target", "--seat", "review", "--spec", "22"];
+    const preview = f.run([...args, "--dry-run"], s.env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.ok(preview.stdout.includes(s.commit));
+    assert.ok(preview.stdout.includes("安装命令："));
+    const planned = [...preview.stdout.matchAll(/将新建临时工作区：(.+?)（/g)].map(match => match[1]);
+    assert.equal(new Set(planned).size, 2);
+    assert.ok(planned.every(path => !existsSync(path)));
+    assert.ok(!existsSync(join(f.base, "install-cwd")) && !existsSync(join(f.root, ".codex-runs")));
+    assert.equal(s.git("worktree", "list", "--porcelain"), s.before);
+    const qa = join(f.root, "out/qa/probe");
+    mkdirSync(qa, { recursive: true });
+    writeFileSync(join(qa, "result"), "已有证据");
+    const result = f.run(args, s.env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const rows = f.calls("trees.jsonl");
+    assert.equal(rows.length, 2);
+    assert.notEqual(rows[0].cwd, rows[1].cwd);
+    for (const [i, row] of rows.entries()) {
+      assert.equal(row.commit, s.commit);
+      assert.equal(row.branch, "");
+      assert.equal(row.env, f.root);
+      assert.equal(row.install, `指定版本\n${join(f.root, "assets")}\n${f.root}`);
+      assert.equal(readFileSync(join(qa, `result.${i + 2}`), "utf8"), row.cwd);
+      assert.ok(!existsSync(row.cwd));
+      assert.match(f.calls("agents.jsonl")[i].prompt, /未提交的审查说明/);
+    }
+    assert.equal(readFileSync(join(qa, "result"), "utf8"), "已有证据");
+    assert.ok(!existsSync(join(f.root, "out/qa/outside")) && !existsSync(join(f.root, "scratch")));
+    assert.equal(s.git("worktree", "list", "--porcelain"), s.before);
+    const names = ["review-22-1-codex", "review-22-2-codex"];
+    assert.deepEqual(JSON.parse(readFileSync(join(f.root, ".codex-runs/review-22.batch.json"), "utf8")).records, names);
+    const card = JSON.parse(f.run(["scorecard", "22", "--dry-run"]).stdout);
+    assert.deepEqual(card.recordBindings, names);
+    assert.deepEqual(card.dispatches.value.map((row: { record: string }) => row.record), names);
+    assert.ok(card.dispatches.value.every((row: { exitCode: { value: number }; actualModel: string }) => row.exitCode.value === 0 && row.actualModel === "actual-codex"));
+  } finally { f.cleanup(); }
+});
+
+for (const failure of ["FAIL_INSTALL", "FAIL_CODEX"]) test(`run --ref ${failure} 只回收自己的工作区`, () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const result = f.run(["run", "小审查", "--ref", s.commit, "--seat", "review", "--name", "probe"], { ...s.env, [failure]: "1" });
+    const installFailed = failure === "FAIL_INSTALL";
+    assert.equal(result.status, installFailed ? 2 : 1, result.stdout + result.stderr);
+    const path = readFileSync(join(f.base, "install-cwd"), "utf8");
+    assert.ok(!existsSync(path));
+    assert.equal(s.git("worktree", "list", "--porcelain"), s.before);
+    assert.equal(f.calls("agents.jsonl").length, installFailed ? 0 : 1);
+    if (installFailed) assert.match(result.stderr, /安装测试失败详情/);
+    else {
+      assert.equal(readFileSync(join(f.root, "out/qa/probe/result"), "utf8"), path);
+      assert.equal(JSON.parse(readFileSync(join(f.root, ".codex-runs/probe.json"), "utf8")).success, false);
+    }
+  } finally { f.cleanup(); }
+});
+
+for (const phase of ["install", "agent"]) test(`run --ref ${phase} 收到 SIGTERM 时清理，运行名额随之释放`, { skip: process.platform === "win32" }, async () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const child = spawn(process.execPath, [cli, "run", "核对中断", "--seat", "research", "--name", "signal", "--ref", s.commit], { cwd: f.tree, env: { ...f.env, ...s.env, HOLD: phase } });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
+    const closed = new Promise(resolve => child.once("close", resolve));
+    try {
+      const marker = phase === "install" ? "install-cwd" : "trees.jsonl";
+      for (let i = 0; i < 300 && !existsSync(join(f.base, marker)) && child.exitCode === null; i++) await delay(25);
+      assert.ok(existsSync(join(f.base, marker)), output);
+      const path = readFileSync(join(f.base, "install-cwd"), "utf8");
+      if (phase === "agent") {
+        const slots = f.run(["slots"]);
+        assert.equal(slots.status, 0);
+        assert.ok(slots.stdout.includes("名字：signal；") && slots.stdout.includes(path));
+      }
+      child.kill("SIGTERM");
+      assert.notEqual(await closed, 0);
+      assert.ok(!existsSync(path));
+      assert.equal(s.git("worktree", "list", "--porcelain"), s.before);
+      assert.doesNotMatch(f.run(["slots"]).stdout, /名字：signal；/);
+      if (phase === "agent") assert.equal(readFileSync(join(f.root, "out/qa/probe/result"), "utf8"), path);
+    } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); await closed; }
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 的临时目录与工单工作区同级", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const args = ["run", "检查位置", "--ref", "target", "--seat", "research"];
+    const preview = f.run([...args, "--dry-run"], s.env);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(join(preview.stdout.match(/将新建临时工作区：(.+?)（/)![1], ".."), `${f.root}.worktrees`);
+    const result = f.run(args, s.env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(join(f.calls("trees.jsonl")[0].cwd, ".."), `${f.root}.worktrees`);
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 只在配置丢弃模式时提醒换名或换位置，截图按指令过滤", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const file = join(f.tree, "docs/agents/run-spec.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    const patterns = ["**/*.png", "!keep.png"];
+    writeFileSync(s.env.PROBE_WORKTREE, `const fs = require('node:fs'); fs.mkdirSync('out/qa', {recursive:true});
+      for (const name of ['image.png','keep.png','log.txt']) fs.writeFileSync('out/qa/'+name, 'proof');`);
+    const dispatch = () => {
+      const result = f.run(["run", "试跑", "--ref", "target", "--seat", "research"], s.env);
+      assert.equal(result.status, 0, result.stderr);
+      return f.calls("agents.jsonl").at(-1)!.prompt.split("\n").find((line: string) => line.includes("要交回的证据"));
+    };
+    writeFileSync(file, JSON.stringify({ ...config, disposableIgnored: patterns }));
+    const note = dispatch();
+    assert.match(note, /disposableIgnored.*不会带回.*换个名字或位置/);
+    for (const pattern of patterns) assert.ok(note.includes(pattern));
+    assert.doesNotMatch(note, /全部带回/);
+    assert.deepEqual(readdirSync(join(f.root, "out/qa")).sort(), ["keep.png", "log.txt"]);
+    writeFileSync(file, JSON.stringify(config));
+    assert.equal(dispatch(), "只在当前临时工作区执行；勿改主工作区或其他 worktree。指向主工作区的软链接只读：assets。要交回的证据（命令、输出、截图、复现脚本）放在当前工作区的 out/qa 下，会全部带回主工作区；源码副本、依赖和构建产物放在别处。");
+    assert.ok(existsSync(join(f.root, "out/qa/image.png")));
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 归集按仓库相对的 disposableIgnored 计数并保留反选文件", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const file = join(f.tree, "docs/agents/run-spec.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), disposableIgnored: ["/out/qa/cache/", "*.tmp", "!keep.tmp", "/out/qa/bundle/**", "!/out/qa/bundle/proof"] }));
+    writeFileSync(s.env.PROBE_WORKTREE, `const fs = require('node:fs'); fs.mkdirSync('out/qa/cache', {recursive:true});
+      fs.mkdirSync('out/qa/bundle');
+      for (const file of ['bundle/proof','bundle/drop','cache/a','cache/b','drop.tmp','keep.tmp','report']) fs.writeFileSync('out/qa/'+file, file);`);
+    const result = f.run(["run", "收回产物", "--ref", "target", "--seat", "research"], s.env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readdirSync(join(f.root, "out/qa")).sort(), ["bundle", "keep.tmp", "report"]);
+    assert.deepEqual(readdirSync(join(f.root, "out/qa/bundle")), ["proof"]);
+    assert.match(result.stdout, /disposableIgnored.*跳过 4 个/);
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 判挂后照抄命令能从原目录再次派发，保留任务与覆盖参数", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const clock = join(f.base, "clock.cjs");
+    writeFileSync(clock, `if (process.argv[1]?.endsWith('run-seat.ts')) { const later = setTimeout; global.setTimeout = (fn, ms, ...a) => later(fn, ms >= 60000 ? 300 : ms, ...a); }`);
+    const file = "审查 ' $说明.txt";
+    writeFileSync(join(f.tree, file), "从调用工作区读取任务");
+    const args = ["run", file, "--seat", "research", "--ref", "target", "--agent", "codex", "--model", "model one", "--effort", "high", "--permission", "read-only", "--name", "retry"];
+    const first = f.run(args, { ...s.env, HOLD: "agent", NODE_OPTIONS: `--require=${JSON.stringify(clock)}` });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    const retry = first.stdout.match(/续做命令（在原调用目录运行）：(.+)/)?.[1];
+    assert.ok(retry, first.stdout);
+    const result = spawnSync("sh", [], { cwd: f.tree, env: { ...f.env, ...s.env }, input: retry, encoding: "utf8", timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = f.calls("agents.jsonl");
+    assert.equal(calls.length, 2, retry);
+    assert.equal(calls[1].prompt, calls[0].prompt);
+    assert.equal(calls[1].args[calls[1].args.indexOf("-m") + 1], "model one");
+    assert.notEqual(calls[1].cwd, calls[0].cwd);
+    assert.match(result.stdout, /记录名：retry-2/);
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 收回受阻仍保留验收原件，不覆盖冲突路径，不遗留工作区", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const result = f.run(["run", "核对归集失败", "--seat", "review", "--ref", s.commit], { ...s.env, BLOCK_COLLECTION: "1" });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.equal(readFileSync(join(f.root, "out"), "utf8"), "保留");
+    const backup = /原件已另存 (.+?)：/.exec(result.stderr)?.[1];
+    assert.ok(backup, result.stderr);
+    const [row] = f.calls("trees.jsonl");
+    assert.equal(readFileSync(join(backup, "probe/result"), "utf8"), row.cwd);
+    assert.ok(!existsSync(row.cwd));
+    assert.equal(s.git("worktree", "list", "--porcelain"), s.before);
+  } finally { f.cleanup(); }
+});
+
+test("run --ref 拒绝无效目标和指向工作区外的验收目录，不改外部目录", () => {
+  const f = fixture();
+  try {
+    const s = refScenario(f);
+    const args = ["run", "核对目标", "--seat", "research", "--ref"];
+    assert.equal(f.run([...args, "no-such-ref"]).status, 2);
+    symlinkSync(f.base, join(f.root, "out"), "dir");
+    assert.equal(f.run([...args, s.commit]).status, 2);
+    assert.ok(!existsSync(join(f.base, "qa")));
+    assert.ok(!existsSync(join(f.root, ".codex-runs")));
+    assert.equal(s.git("worktree", "list", "--porcelain"), s.before);
+  } finally { f.cleanup(); }
+});
+
 for (const seat of ["engineering", "review", "research", "spec-review"]) {
   test(`run 的 ${seat} 席位按约定告知角色并保存进度与登记`, () => {
     const f = fixture();
@@ -102,6 +350,13 @@ for (const seat of ["engineering", "review", "research", "spec-review"]) {
       const hasRole = ["engineering", "review", "research"].includes(seat);
       if (!hasRole) rmSync(join(f.tree, "docs/roles/engineering.md"));
       const args = ["run", "只读核对角色传递", "--seat", seat, "--name", `role-${seat}`];
+      if (seat === "research") {
+        const config = join(f.tree, "docs/agents/run-spec.json");
+        writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), workTypes: { 试跑: "走真实场景" } }));
+        const trial = f.run([...args, "--work-type", "试跑", "--dry-run"]);
+        assert.equal(trial.status, 0, trial.stderr);
+        assert.doesNotMatch(trial.stdout, /probe-tests/);
+      }
       const preview = f.run([...args, "--dry-run"]);
       assert.equal(preview.status, 0, preview.stderr);
       assert.ok(!existsSync(join(f.root, ".codex-runs")));
@@ -112,6 +367,7 @@ for (const seat of ["engineering", "review", "research", "spec-review"]) {
       const progress = readFileSync(join(f.root, `.codex-runs/role-${seat}.progress.log`), "utf8").split("\n")[0];
       const registry = readFileSync(join(f.env.CODEX_DISPATCH_HOME, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
       const start = registry.find(row => row.event === "start");
+      assert.equal(call.prompt.includes("probe-tests"), seat === "engineering");
       assert.equal(start.role, hasRole ? "工程负责人" : null);
       if (hasRole) {
         assert.match(preview.stdout, /角色：工程负责人/);

@@ -75,6 +75,7 @@ process.exitCode = Number(process.env.VERIFY_FIXTURE_EXIT);
       timeout: 30000,
       env: {
         ...process.env,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         VERIFY_FIXTURE_CALL: call,
         VERIFY_FIXTURE_EXIT: String(status),
         VERIFY_FIXTURE_LARGE: large ? "1" : "0",
@@ -160,7 +161,7 @@ test("verify retains complete interleaved output and prints only 20 tail lines p
         lines.at(-1)!,
         status === 0
           ? /^验证通过（退出码 0，日志：/
-          : /^出错：验证失败（退出码 7，日志：/,
+          : /^出错：验证失败（退出码 7，失败用例：未识别，日志：/,
       );
       evidence(status === 0 ? "verify-pass" : "verify-fail", result, full);
     }
@@ -270,7 +271,7 @@ test("verify launch and signal failures exit 2 with a logged Chinese diagnostic 
       const result = f.run();
       assert.equal(result.status, 2, result.stderr);
       assert.match(result.stdout, /出错：验证命令/);
-      assert.match(result.stdout, /出错：验证失败（退出码 2，日志：/);
+      assert.match(result.stdout, scenario === "signal" ? /出错：验证失败（退出码 2，失败用例：未识别，日志：/ : /出错：验证失败（退出码 2，日志：/);
     }
   } finally {
     f.cleanup();

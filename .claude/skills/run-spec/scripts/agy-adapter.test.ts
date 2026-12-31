@@ -1,6 +1,7 @@
 /**
  * agy 派发 CLI 回放：真实临时 git 仓库、假 agy 和 gh，重放本机 1.5.9 事件。
  * 样本变体覆盖普通工具错误、工具级权限拒绝、中途瞬时错误自动恢复、未恢复错误、限流、中断、未知用量/模型、权限和技能清单失败。
+ * 增加 PathJX #406 的终态裁片，分别回放中途恢复、结尾断网与仅余过程发言；启动探测用受控故障。
  * 工单派发入口实测框架并发配置、环境覆盖与限流重排；不调用真实模型或 GitHub。
  */
 import assert from "node:assert/strict";
@@ -13,7 +14,8 @@ import { test } from "node:test";
 
 const entry = join(import.meta.dirname, "dispatch-task.ts");
 const tickets = join(import.meta.dirname, "tickets.ts");
-const sample = readFileSync(join(import.meta.dirname, "fixtures/agy-success.jsonl"), "utf8");
+const streamSample = (name: string) => readFileSync(join(import.meta.dirname, `fixtures/agy-${name}.jsonl`), "utf8");
+const sample = streamSample("success");
 const task = "只读核对 $(literal) `literal`\n并列出技能";
 const fixture = () => {
   const temporary = mkdtempSync(join(tmpdir(), "agy-adapter-中文 "));
@@ -39,12 +41,25 @@ if (args.includes('--version')) { console.log('1.5.9'); return; }
 const stdin = args.includes('-p') ? '' : fs.readFileSync(0,'utf8');
 fs.appendFileSync(process.env.AGY_CALLS,JSON.stringify({args,stdin,cwd:process.cwd(),manifest:JSON.parse(fs.readFileSync('.agents/skills.json','utf8')),skills:fs.readdirSync('.agents/skills')})+'\\n');
 if (args.includes('-p')) {
+  if (process.env.CASE==='probe-offline') { console.error('request failed: dial tcp: connect: connection refused'); process.exitCode=1; return; }
+  if (process.env.CASE==='probe-network-result') { console.log(JSON.stringify({status:'ERROR',error:'There was a network issue connecting to the server, please try again.'})); return; }
+  if (process.env.CASE==='probe-hold') { fs.writeFileSync(path.join(process.env.CODEX_DISPATCH_HOME,'probe'), JSON.stringify({pid:process.pid, cwd:process.cwd()})); setTimeout(()=>{},10000); return; }
+  if (process.env.CASE==='probe-silent') { process.exitCode=1; return; }
+  if (process.env.CASE==='probe-auth') { console.log(JSON.stringify({status:'ERROR',error:'authentication failed or timed out'})); process.exitCode=1; return; }
   const manifest = JSON.parse(fs.readFileSync('.agents/skills.json','utf8'));
   console.log(JSON.stringify({status:'SUCCESS',command:{name:'skills',data:{skills:process.env.CASE==='bad-skills'||!['run-spec','setup-run-spec'].every(name=>manifest.exclude.includes(name))?[{name:'run-spec'}]:[{name:'code-review'},{name:'third-party'}]}}}));
   return;
 }
 let rows = ${JSON.stringify(sample)}.trim().split('\\n').map(JSON.parse);
 const scenario = process.env.CASE || 'success';
+if (scenario==='final-report' || scenario==='last-brace') {
+  rows=${JSON.stringify(streamSample("final-report"))}.trim().split('\\n').map(JSON.parse);
+  if (scenario==='last-brace') { rows.at(-3).step_update.text_delta='}'; rows.at(-1).result.response='正在核对。}\\n'; }
+}
+if (scenario==='network-end') rows=${JSON.stringify(streamSample("network-end"))}.trim().split('\\n').map(JSON.parse);
+if (scenario==='no-final-step') rows.splice(-1,0,{event:'step_update',step_update:{step_index:2,step_type:'tool',state:'DONE'}});
+if (scenario==='no-final-response') delete rows.at(-1).result.response;
+if (scenario==='bare-brace') { rows[2].step_update.text_delta='}'; rows.at(-1).result.response='}'; }
 if (scenario==='actual') Object.assign(rows.find(r=>r.step_update?.state==='DONE' && r.step_update.step_type==='agent_response').step_update,{model:'actual-model-high',effort:'high'});
 if (scenario==='multi-step') rows.splice(2,2,
   {event:'step_update',step_update:{step_index:1,state:'ACTIVE',step_type:'agent_response',text_delta:'准备'}},
@@ -214,7 +229,10 @@ for (const [scenario, status] of [
     assert.equal(summary.actualEffort, null);
     if (["missing-usage", "invalid-usage", "no-result", "bad-skills"].includes(scenario)) assert.equal(summary.usage, null);
     if (scenario === "cached") assert.deepEqual(summary.usage, { input: 12514, cached: 1500, output: 429 });
-    if (scenario === "bad-skills") assert.equal(f.calls().length, 1);
+    if (scenario === "bad-skills") {
+      assert.equal(f.calls().length, 1);
+      assert.match(result.stdout, /有效技能清单/);
+    }
     if (scenario === "tool-error") {
       assert.equal(f.read(".md"), "OK\n");
       assert.deepEqual(summary.usage, { input: 11014, cached: 0, output: 429 });
@@ -264,6 +282,66 @@ for (const [scenario, status] of [
       writeFileSync(join(evidence, `replay-${scenario}.json`), JSON.stringify({ scenario, exit: result.status, success: summary.success, report: existsSync(join(f.root, ".codex-runs/sample.md")) ? f.read(".md") : null, progress: f.read(".progress.log").trim().split("\n").slice(1), events }, null, 2) + "\n");
     }
   } finally { f.cleanup(); }
+});
+
+for (const [scenario, status, diagnostic] of [
+  ["final-report", 0, /中途.*恢复/],
+  ["network-end", 1, /出错：.*network issue connecting/],
+  ["no-final-step", 1, /出错：.*最终回答/],
+  ["no-final-response", 1, /出错：.*最终回答/],
+  ["bare-brace", 1, /出错：.*最终回答/],
+  ["last-brace", 1, /出错：.*最终回答/],
+  ["probe-offline", 2, /出错：.*连不上/],
+  ["probe-network-result", 2, /出错：.*连不上/],
+  ["probe-silent", 2, /出错：.*探测.*网络/],
+  ["probe-auth", 2, /出错：.*身份验证失败或超时.*已登录.*可能连不上认证服务/],
+] as const) test(`agy CLI 终态与启动诊断 ${scenario}`, () => {
+  const f = fixture();
+  try {
+    const result = f.run(scenario);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.equal(f.summary().success, status === 0);
+    const progress = f.read(".progress.log");
+    assert.match(progress, diagnostic);
+    if (status === 0) {
+      assert.doesNotMatch(progress, /出错：/);
+      assert.match(f.read(".md"), /核对完成。/);
+    }
+    if (status === 2) {
+      assert.doesNotMatch(progress, /有效技能清单/);
+      assert.equal(f.calls().length, 1);
+    }
+  } finally { f.cleanup(); }
+});
+
+for (const mode of ["dispatch", "run --ref"]) test(`${mode} 中断 agy 技能检查会结束探测、删除隔离目录并登记`, { skip: process.platform === "win32" }, async () => {
+  const f = fixture();
+  const args = mode === "dispatch" ? ["dispatch", "21"] : ["run", "检查中断", "--seat", "research", "--agent", "agy", "--ref", "HEAD"];
+  const child = spawn(process.execPath, [tickets, ...args], { cwd: f.root, env: { ...f.env, CASE: "probe-hold" }, stdio: "ignore" });
+  const done = new Promise(resolve => child.once("close", resolve));
+  const marker = join(f.home, "probe");
+  let pid: number | undefined;
+  try {
+    const deadline = Date.now() + 10000;
+    while (!existsSync(marker) && child.exitCode === null && Date.now() < deadline) await setTimeout(20);
+    const probe = JSON.parse(readFileSync(marker, "utf8"));
+    pid = probe.pid;
+    child.kill("SIGTERM");
+    assert.notEqual(await done, 0);
+    const events = readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(events.at(-1).event, "interrupted");
+    assert.equal(events.at(-1).signal, "SIGTERM");
+    assert.ok(!existsSync(probe.cwd));
+    assert.equal(existsSync(join(probe.cwd, "../..")), mode === "dispatch");
+    const state = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+    assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), state.stdout);
+    assert.equal(f.calls().length, 1);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await done;
+    if (pid) try { process.kill(pid, "SIGKILL"); } catch {}
+    f.cleanup();
+  }
 });
 
 test("agy CLI 中途收到信号时判失败并收拾隔离目录", { timeout: 10000 }, async () => {

@@ -34,6 +34,7 @@ if (args.includes('--version')) { console.log('pi 1.5.0 fixture'); process.exit(
 const stdin = fs.readFileSync(0, 'utf8');
 fs.appendFileSync('captured.jsonl', JSON.stringify({args,stdin})+'\\n');
 if (args[args.indexOf('--mode')+1] === 'rpc') {
+  if (process.env.CASE === 'cancel-probe') process.kill(process.ppid, 'SIGTERM');
   if (process.env.CASE === 'bad-skills') { console.log('{}'); return; }
   const request = JSON.parse(stdin);
   console.log(JSON.stringify({type:'response',id:request.id,command:'get_commands',success:true,data:{commands:[
@@ -78,6 +79,16 @@ if (['nonzero', 'retry-nonzero'].includes(process.env.CASE)) { console.error('pi
   const read = (suffix: string) => readFileSync(join(root, `.codex-runs/sample${suffix}`), "utf8");
   return { root, home, env, args, allowed, run, read, summary: () => JSON.parse(read(".json")), cleanup: () => rmSync(temporary, { recursive: true, force: true }) };
 };
+
+test("同步技能探测期间已收到中断，不在探测返回后新启动模型", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const result = f.run("cancel-probe");
+    assert.notEqual(result.status, 0);
+    const events = readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line).event);
+    assert.deepEqual(events, ["start", "interrupted"]);
+  } finally { f.cleanup(); }
+});
 
 test("tickets run reads pi effort from main records while executing in a linked worktree", () => {
   const f = fixture();

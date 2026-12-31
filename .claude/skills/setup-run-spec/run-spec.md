@@ -8,10 +8,10 @@
 `run-spec` 和 `setup-run-spec` 从 `JinhaoFang/agent-workflow` 的版本 tag 安装，不进 git。升级时把命令里 `#` 后面的版本换成新 tag 再运行：
 
 ```bash
-npx skills add JinhaoFang/agent-workflow#workflow-v7 --skill run-spec --skill setup-run-spec -a claude-code -a codex -y
+npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill setup-run-spec -a claude-code -a codex -y
 ```
 
-`-a claude-code` 总要带（脚本路径以它为准），主会话或席位用 Codex、pi、agy 的保留 `-a codex`，只用 Claude Code 可去掉；派发层对执行者屏蔽这两个技能。更新完运行自检 `node .claude/skills/run-spec/scripts/tickets.ts doctor`，再提交 `skills-lock.json` 里变了的两项哈希（`land` 要求工作区干净）。
+`-a claude-code` 总要带（脚本路径以它为准），主会话或席位用 Codex、pi、agy 的保留 `-a codex`，只用 Claude Code 可去掉；派发层对执行者屏蔽这两个技能。更新完运行自检 `node .claude/skills/run-spec/scripts/tickets.ts doctor`，再提交 `skills-lock.json` 里变了的两项哈希。
 
 ## 脚本读取的配置
 
@@ -20,18 +20,18 @@ npx skills add JinhaoFang/agent-workflow#workflow-v7 --skill run-spec --skill se
 | 配置项 | 本仓库的值 | 含义 |
 |---|---|---|
 | `verificationCommand` | `<值>` | 完整验证的命令。`land` 合并前、`verify` 和第 1 步的基线跑它。 |
-| `installCommand` | `<值>` | 安装命令。`dispatch` 新建 worktree 后运行，`land` 在 rebase 之后、验证之前再运行一次。安装产物会被记下，不算工单产物。 |
-| `symlinkDirectories` | `<值>` | 不进 git、但派出去的 agent 要读的目录。`dispatch` 把它们从主工作区软链接进 worktree，派发指令要求只读使用。本仓库是<说明>。 |
-| `acceptanceRoot` | `<值>` | 验收产物根目录。每张工单写到下面的 `spec-<S>/<T>/`；`land` 把它复制回主工作区，`cleanup` 整个删掉 `spec-<S>/`。其余被忽略的工单产物移到 `<仓库目录>.worktrees/.kept/<T>/`，`cleanup` 列出后删除。 |
+| `installCommand` | `<值>` | 安装命令。`dispatch`、`run --ref` 新建工作区后运行，`land` 在验证之前再运行一次。 |
+| `symlinkDirectories` | `<值>` | 不进 git、但派出去的 agent 要读的目录。从主工作区软链接进 worktree，只读使用。本仓库是<说明>。 |
+| `acceptanceRoot` | `<值>` | 验收产物写到 `spec-<S>/<T>/`；`land` 收回主工作区。批量验证失败或收回时重名的产物保留到 `<仓库目录>.worktrees/.kept/<首张工单>/`。`cleanup` 清理本 spec 的产物及保留目录。 |
 | `codexSandbox` | `<值>` | 可选，Codex 工程席位的权限（旧兼容项），映射见 [seats.md](seats.md)。<用户选它的理由> |
-| `workTypes` | `<名称到一句说明的对象或不写（默认 {}）>` | 仓库的工作类型词表。工单正文单独一行 `工作类型：<名称>` 选席位的对应档，规则见 [seats.md](seats.md)。 |
+| `workTypes` | `<名称到一句说明的对象，至少有「试跑」>` | 仓库的工作类型词表。工单正文单独一行 `工作类型：<名称>` 选席位的对应档，规则见 [seats.md](seats.md)。 |
 | `seats`、`agents` | 不写 | 仓库确有硬要求时覆盖个人的席位、框架路径和并发上限；格式和旧项 `codexConcurrency` 见 [seats.md](seats.md)。 |
 | `prCheckCommand` | 不写（默认 `["gh", "pr", "checks", "{pr}", "--watch"]`） | 可选。`pr-check` 运行的 PR 检查命令，每个参数里的 `{pr}` 换成 PR 号；CI 不能用时改成本机 CI，例如 `["make", "ci-local", "PR={pr}"]`。 |
-| `verificationEnv` | `<值或不写（默认 {}）>` | 可选。验证要用的环境变量；值里的 `{mainRoot}` 换成主工作区路径，进程里已有的同名变量优先。验证、合并、PR 检查和派发都带上它，实际值写进派发记录，不放密钥。<为什么要这些变量> |
+| `verificationEnv` | `<值或不写（默认 {}）>` | 可选。验证、合并、PR 检查和派发都带上的环境变量；`{mainRoot}` 换成主工作区路径，进程里已有的同名变量优先。值会写进派发记录，不放密钥。<为什么要这些变量> |
 | `exclusiveVerification` | `<true 或不写（默认 false）>` | 可选。开启后完整验证全仓库排队，一次只跑一个，执行者也通过主工作区的 `tickets.ts verify <T>` 排队。验证吃满 CPU、内存或独占端口、数据库时开。 |
-| `staticCheckCommand` | `<值或不写>` | 可选。静态检查的命令：lint、类型检查和护栏，不跑测试。配了它，执行者开发时只跑相关测试和它，完整验证由 `land` 跑一次。不写时行为和 v3.1 相同。<用时> |
-| `staticOnlyPaths` | `<模式数组或不写（默认 []）>` | 可选，要和 `staticCheckCommand` 一起配。gitignore 写法；一张工单的改动全部匹配时，`land` 和设计工单的 `verify` 只跑静态检查。按扩展名写（例如 `**/*.md`），不按目录写：目录里会被脚本读的配置不算文档。 |
-| `disposableIgnored` | `<模式数组或不写（默认 []）>` | 可选。`land` 删除 worktree 前直接删掉的被忽略文件，gitignore 写法，例如 `**/__pycache__/`、`.pytest_cache/`、`apps/*/dist/`；其余照旧移到保留目录，派发记录和本 spec 的验收产物目录永远不按它删，验收产物根目录下别的路径照样按模式处理。验证会留下字节码、测试缓存、构建输出的仓库写上。 |
+| `staticCheckCommand` | `<值或不写>` | 可选。静态检查的命令：lint、类型检查和护栏，不跑测试。配了它，执行者开发时只跑相关测试和它，完整验证由 `land` 跑一次。<用时> |
+| `staticOnlyPaths` | `<模式数组或不写（默认 []）>` | 可选，要和 `staticCheckCommand` 一起配。gitignore 写法；改动全部匹配时，`land` 和不带工单号的 `verify` 只跑静态检查；`verify <工单>` 照旧跑完整验证。按扩展名写（例如 `**/*.md`），不按目录写：目录里会被脚本读的配置不算文档。 |
+| `disposableIgnored` | `<模式数组或不写（默认 []）>` | 可选。`land` 删除 worktree 前直接删掉的被忽略文件，gitignore 写法，例如 `**/__pycache__/`、`.pytest_cache/`、`apps/*/dist/`；其余移到保留目录，派发记录和本 spec 的验收产物永远不按它删。`run --ref` 的临时工作区带回证据时也按它跳过，写成 `**/*.png` 会把试跑的截图一起丢掉，尽量写到具体目录。验证会留下字节码、测试缓存、构建输出的仓库写上。 |
 
 ## 执行时要知道的其他值
 

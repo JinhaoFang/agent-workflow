@@ -25,22 +25,20 @@
  * Resolve workTypes/seats/agents before writes; pass effective settings and sources
  * to the built-in entry so old worktree configuration cannot override this plan.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { autoProgress } from "./progress/start.ts";
+import { spawn } from "node:child_process";
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   rmSync,
-  statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { connectLinks, installWorktree, planLinks } from "./worktree-preparation.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   assertIdle,
@@ -49,7 +47,9 @@ import {
   runningDispatches,
   sameDirectory,
 } from "./dispatchdock.ts";
+import { probeInstruction } from "./probe-tests.ts";
 import { prepareInstallationSnapshot } from "./ignored-artifacts.ts";
+import { commandText } from "./dispatch/watchdog.ts";
 import { adapters, adapterFor } from "./dispatch/adapters.ts";
 import { describeSeat, frameworkSettings, resolveSeat, workTypeFromBody } from "./dispatch/settings.ts";
 import {
@@ -156,39 +156,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
     : "";
   const needsPreparation = !existing || existsSync(preparationFile);
   const script = join(import.meta.dirname, "dispatch-task.ts");
-  const links = config.symlinkDirectories.map((directory) => {
-    const source = join(root, directory);
-    const target = join(worktree, directory);
-    if (!existsSync(source) || !statSync(source).isDirectory())
-      throw new Error(`软链接来源目录不存在：${source}`);
-    if (existing) {
-      let entry;
-      try {
-        entry = lstatSync(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      if (
-        entry &&
-        (!entry.isSymbolicLink() ||
-          realpathSync(target) !== realpathSync(source))
-      )
-        throw new CheckFailure(`目标软链接不匹配：${target}`);
-      return { source, target, create: !entry };
-    }
-    if (
-      git(checkout, [
-        "ls-tree",
-        "-r",
-        "--name-only",
-        integration,
-        "--",
-        directory,
-      ])
-    )
-      throw new Error(`软链接目标在集成分支中已有文件：${directory}`);
-    return { source, target, create: true };
-  });
+  const links = planLinks(root, worktree, config.symlinkDirectories, integration, Boolean(existing));
   const artifacts = resolve(
     worktree,
     config.acceptanceRoot,
@@ -219,6 +187,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
       : config.exclusiveVerification
         ? `完整验证必须使用主工作区 tickets.ts 的上述绝对路径命令（verify ${ticket}），通过仓库验证锁排队；不要直接运行配置的验证命令。局部测试照常。该命令自动将完整日志写入 ${join(root, ".codex-runs")}，无需手动改动主工作区。`
         : "",
+    probeInstruction(root),
     resume
       ? "这是原地续做：上次派发中断，worktree 中未提交的改动是上次执行写的，请核对已有进度后继续完成本工单。"
       : existing && !needsPreparation
@@ -299,33 +268,14 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
       writeFileSync(preparationFile, "pending\n");
       console.log(`已新建 worktree：${worktree}（${branch}）`);
     } else console.log(`已复用 worktree：${worktree}（${branch}）`);
-    for (const link of links) {
-      if (link.create) {
-        mkdirSync(resolve(link.target, ".."), { recursive: true });
-        symlinkSync(link.source, link.target, "dir");
-      }
-      console.log(`已接好只读软链接：${relative(worktree, link.target)}`);
-    }
+    connectLinks(worktree, links);
     if (needsPreparation) {
       const saveSnapshot = prepareInstallationSnapshot(
         worktree,
         config.symlinkDirectories,
         true,
       );
-      const [program, ...installArgs] = config.installCommand;
-      const result = spawnSync(program, installArgs, {
-        cwd: worktree,
-        env,
-        stdio: ["inherit", "pipe", "pipe"],
-        encoding: "utf8",
-        maxBuffer: Infinity,
-      });
-      saveSnapshot();
-      if (result.error || result.status !== 0) {
-        if (result.stdout) process.stdout.write(result.stdout);
-        if (result.stderr) process.stderr.write(result.stderr);
-        throw new Error("安装命令失败；worktree 已保留，请处理后重试");
-      }
+      installWorktree(worktree, config.installCommand, env, "安装命令失败；worktree 已保留，请处理后重试", saveSnapshot);
       rmSync(preparationFile);
       console.log("安装命令已完成");
     }
@@ -351,17 +301,21 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
         rmSync(directory, { recursive: true, force: true });
       }
     }
+    autoProgress();
     for (;;) {
       const result = await new Promise<{
         code: number | null;
         limited: boolean;
+        hung: boolean;
       }>((complete, reject) => {
         const child = spawn(process.execPath, args, {
           cwd: worktree,
           env,
-          stdio: ["inherit", "pipe", "pipe"],
+          stdio: ["inherit", "pipe", "pipe", "ipc"],
         });
-        let limited = false;
+        let hung = false;
+        child.on("message", message => { if ((message as { type?: string })?.type === "dispatch-hung") hung = true; });
+        let limited = false, interrupted = false;
         const pipe = (
           stream: NodeJS.ReadableStream,
           output: NodeJS.WriteStream,
@@ -393,7 +347,7 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
         }, 100);
         const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
         const handlers = signals.map((signal) => {
-          const handler = () => child.kill(signal);
+          const handler = () => { interrupted = true; child.kill(signal); };
           process.on(signal, handler);
           return { signal, handler };
         });
@@ -404,10 +358,17 @@ const dispatch = async (values: Values, numbers: number[]): Promise<void> => {
             process.off(signal, handler);
           if (signal)
             reject(new Error("派发程序运行出错或被信号中断；worktree 已保留"));
-          else complete({ code, limited });
+          else complete({ code, limited: limited && !interrupted, hung });
         });
       });
       release();
+      if (result.hung) {
+        const dirty = git(worktree, ["status", "--porcelain"]);
+        const flags = [...(dirty ? ["--resume"] : []), ...Object.entries(overrides).flatMap(([key, value]) => [`--${key}`, value]), ...(values["allow-push"] ? ["--allow-push"] : [])];
+        console.log(`worktree 已保留。续做命令（在主工作区运行）：${entry} ${commandText(["dispatch", String(ticket), ...flags])}`);
+        process.exitCode = 1;
+        return;
+      }
       if (!result.limited || result.code === 0) {
         process.exitCode = result.code ?? 2;
         return;
@@ -444,13 +405,14 @@ seats.<席位>.default/工作类型 含 agent、model、effort、permission，re
 agents.<框架>.path/concurrency 设置可执行路径和并发；配置格式见 setup-run-spec/run-spec.md。
 用户文件缺省时取低层，文件格式错退出 2；类型、框架、模型、强度覆盖会写入派发补充说明。
 读取 docs/agents/run-spec.json，为工程工单准备或复用干净的 worktree，
-在该目录前台运行派发脚本，透传记录名、进度路径和退出码。
+在该目录前台运行派发脚本，透传记录名、进度路径和退出码。首次真实派发静默启动本机进展页，地址及隔离方式见 progress --help。
 一个 worktree 同时只跑一个 agent；普通派发同样在有活着的运行或进行中的 rebase 时拒绝。
 --allow-push 只允许把本工单分支推送到远端，不开 PR，不推送其他分支；
 不带时指令仍为「不要推送」。
 补充说明支持 UTF-8 文件；非空说明先评论到工单，标题含本次记录名，
 正文保留原文；返工也评论并自动要求另起提交。无说明时不评论。
 补充说明里有引号、换行或以 - 开头时用 --note-file。
+挂住时退出 1，不自动重排；保留 worktree，按改动状态打印带或不带 --resume 的续做命令。
 --resume 在不干净的原 worktree 里续做中断的派发，保留未提交改动，不要求返工另起提交；
 worktree 不存在、干净、有活着的运行或进行中的 rebase 时拒绝并说明。
 读取工单正文和评论，父 spec 只读正文；未挂 spec 时提示 link 命令。

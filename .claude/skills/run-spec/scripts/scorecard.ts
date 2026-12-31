@@ -6,6 +6,7 @@
  * 补充活跃时段 spans，并在顶层 cockpit 预计算全局与各角色（框架 · 模型 · 思考强度，cockpit.seats
  * 含合并有序区间 spans）的三项 Token、工具轮数、耗时、工作时间（重叠只算一次）activeMinutes、
  * 日历跨度 wallSpanMinutes 与全局/角色工单一次通过及返工统计 tickets。
+ * GitHub REST 评论的 UTF-8 字节边界（不同于 422 文案的字符数）见实测：https://github.com/andrewpucci/dependency-update-advisor/issues/381#issuecomment-7083984132 。
  * 数据口径和兼容约定完整写在 --help。Claude 用户输入排除压缩摘要，优先认 origin.kind，并关联 AskUserQuestion 问答。
  */
 import { attribution, codexSessionMetrics, firstWrite, mainSessions, sessionPath, sessionSettings, type SessionOptions } from "./scorecard-sessions.ts";
@@ -14,7 +15,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CheckFailure, entry, gh, github, type Command, type Values } from "./shared.ts";
-import { claudeTokens, codexSessions, codexTokens, inWindow, jsonLines, lane, loadSession, mainRoot, minutes, read, sessionTokens, sourceSnapshot, registerRecordBindings, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
+import { failureCases } from "./scorecard-failures.ts";
+import { statRows } from "./scorecard-input.ts";
+import { claudeTokens, codexSessions, codexTokens, inWindow, lane, loadSession, mainRoot, minutes, read, sessionTokens, sourceSnapshot, registerRecordBindings, span, sumTokens, timestamp, type CodexSession, type Json, type Span, type TimeWindow, type Tokens } from "./scorecard-records.ts";
 
 type Metric<T> = { value: T | null; reason: string | null };
 type Missing = { field: string; reason: string };
@@ -215,22 +218,12 @@ const firstEdit = (session: CodexSession): { at: string; input: number | null } 
     const at = timestamp(event.timestamp);
     if (event.type !== "response_item" || !item) continue;
     if (at && ["function_call", "custom_tool_call"].includes(item.type) &&
-      (/(^|\.)apply_patch$/.test(item.name ?? "") || /\btools\.apply_patch\s*\(/.test(item.arguments ?? item.input ?? ""))) calls.set(item.call_id, { at, input });
-    if (["function_call_output", "custom_tool_call_output"].includes(item.type) && calls.has(item.call_id)) {
-      const output = typeof item.output === "string" ? item.output : JSON.stringify(item.output);
-      if (/Success\. Updated the following files|"(?:exit_code|exitCode)"\s*:\s*0|Script completed/.test(output) &&
-        !/Failed to apply|Invalid patch|"isError"\s*:\s*true/.test(output)) return calls.get(item.call_id)!;
-    }
+      (/(^|\.)apply_patch$/.test(item.name ?? "") || item.wrappedPatch)) calls.set(item.call_id, { at, input });
+    if (["function_call_output", "custom_tool_call_output"].includes(item.type) && calls.has(item.call_id) && item.patchSucceeded) return calls.get(item.call_id)!;
   }
   return null;
 };
 
-
-const userText = (value: unknown): string => typeof value === "string"
-  ? value
-  : Array.isArray(value)
-    ? value.map((part) => typeof part === "string" ? part : part?.text ?? "").join("\n")
-    : "";
 
 const seatTupleKey = (row: {
   seat: string;
@@ -400,13 +393,20 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
   const relationMissing = [...related].some(broken);
   const verificationReason = relationMissing ? "验证调用身份重复、父关系断链或成环，无法可靠统计实际执行" : "未记录：缺少验证台账";
   const actual = relationMissing ? null : sources.ledger?.filter((row) => !parents.has(row.invocationId) && row.verification !== null && row.verification !== undefined) ?? null;
+  const cases = failureCases(actual ?? []);
   const checks = actual?.map((row) => {
     const interval = span(row.verification.startedAt, row.verification.finishedAt);
     if (!interval || !["full", "static"].includes(row.layer) || !Number.isFinite(row.queuedMinutes) || row.queuedMinutes < 0 || !Number.isInteger(row.verification.exitCode))
       throw new Error("验证台账字段无效，请核对 verify --help。");
-    return { layer: row.layer, target: row.target, caller: row.caller, branch: row.branch, ...interval, queuedMinutes: row.queuedMinutes, minutes: minutes(interval), exitCode: row.verification.exitCode };
+    let batch = row;
+    while (batch.target?.kind !== "tickets" && batch.parentInvocationId) batch = identities.get(batch.parentInvocationId)![0];
+    return { layer: row.layer, target: row.target, caller: row.caller, branch: row.branch,
+      ...(batch.target?.kind === "tickets" ? { batchInvocationId: batch.invocationId } : {}),
+      ...(row.verification.logPath !== undefined ? { logPath: row.verification.logPath } : {}),
+      ...(row.verification.failedTests !== undefined ? { failedTests: row.verification.failedTests, productCodeChanged: cases.changes.get(row) ?? null } : {}),
+      ...interval, queuedMinutes: row.queuedMinutes, minutes: minutes(interval), exitCode: row.verification.exitCode };
   }) ?? null;
-  const verification = metric("verification", checks ? { runs: checks, fullCount: checks.filter((row) => row.layer === "full").length,
+  const verification = metric("verification", checks ? { runs: checks, ...cases.summary, fullCount: checks.filter((row) => row.layer === "full").length,
     fullMinutes: checks.filter((row) => row.layer === "full").reduce((sum, row) => sum + row.minutes, 0), staticCount: checks.filter((row) => row.layer === "static").length } : null, verificationReason);
   const stops = sources.ledger?.filter((row) => row.caller === "land" && row.exitCode !== 0) ?? null;
   const reasonCounts = { rebaseConflict: 0, installFailure: 0, verificationFailure: 0, pushFailure: 0, other: 0 };
@@ -414,8 +414,10 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     const key = ({ rebase: "rebaseConflict", install: "installFailure", verify: "verificationFailure", push: "pushFailure" } as const)[row.stopReason?.step as "rebase"] ?? "other";
     reasonCounts[key]++;
   }
-  const merges = metric("merges", sources.ledger ? { landCount: sources.ledger.filter((row) => row.caller === "land").length,
-    fullVerificationFailures: sources.ledger.filter((row) => row.caller === "land" && row.layer === "full" && row.verification && row.verification.exitCode !== 0).length, stops: reasonCounts } : null, "未记录：缺少验证台账");
+  const lands = sources.ledger?.filter((row) => row.caller === "land");
+  const batches = lands?.filter((row) => row.target?.kind === "tickets").map((row) => ({ invocationId: row.invocationId, tickets: row.target.numbers, exitCode: row.exitCode }));
+  const merges = metric("merges", lands ? { landCount: lands.length, ...(batches?.length ? { batches } : {}),
+    fullVerificationFailures: lands.filter((row) => row.layer === "full" && row.verification && row.verification.exitCode !== 0).length, stops: reasonCounts } : null, "未记录：缺少验证台账");
   const index = codexSessions();
   const selected = new Map<string, CodexSession>();
   const dispatches = sources.dispatches.map((item) => {
@@ -432,28 +434,24 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     const savedRows: Json[] = [];
     if (framework === "pi") {
       for (const file of new Set([...item.files.values()].map((file) => join(dirname(file), `${item.name}.pi-sessions`)))) {
-        if (existsSync(file)) for (const child of readdirSync(file)) if (child.endsWith(".jsonl")) savedRows.push(...jsonLines(read(join(file, child))));
+        if (existsSync(file)) for (const child of readdirSync(file)) if (child.endsWith(".jsonl")) for (const row of statRows(join(file, child), "session")) savedRows.push(row);
       }
     }
     const transcript = metadata.sessionPath ?? metadata.transcriptPath ?? metadata.sessionId ?? metadata.conversationId;
-    const transcriptRows = framework === "agy" && typeof transcript === "string" && existsSync(sessionPath(transcript)) ? jsonLines(read(sessionPath(transcript))) : [];
-    const promptParts = item.ambiguity ? [] : [
-      ...linked.flatMap((session) => session.events.filter((event) => event.type === "response_item" && event.payload?.role === "user").map((event) => userText(event.payload.content))),
-      ...transcriptRows.filter((row) => row.type === "USER_INPUT").map((row) => userText(row.content)),
-      ...savedRows.filter((row) => row.type === "message" && row.message?.role === "user").map((row) => userText(row.message?.content)),
-      ...item.raw.filter((row) => row.type === "user" && !row.isCompactSummary && !row.isVisibleInTranscriptOnly).map((row) => userText(row.message?.content ?? row.content)),
-    ];
-    const prompts = promptParts.join("\n");
-    const category = item.kind === "review" ? "审查" : item.kind === "auxiliary" ? "辅助" : /这是原地续做：|--resume 原地续做/.test(prompts) ? "续做" : /这是返工派发：/.test(prompts) ? "返工" : item.name === `gh-${item.ticket}` ? "首次" : null;
+    const transcriptRows = framework === "agy" && typeof transcript === "string" && existsSync(sessionPath(transcript)) ? [...statRows(sessionPath(transcript), "session")] : [];
+    const prompted = (kind: string) => !item.ambiguity && (
+      linked.some((session) => session.events.some((row) => row.type === "response_item" && row.promptKind === kind)) ||
+      transcriptRows.some((row) => row.type === "USER_INPUT" && row.promptKind === kind) ||
+      savedRows.some((row) => row.type === "message" && row.promptKind === kind) ||
+      item.raw.some((row) => row.type === "user" && row.promptKind === kind));
+    const category = item.kind === "review" ? "审查" : item.kind === "auxiliary" ? "辅助" : prompted("续做") ? "续做" : prompted("返工") ? "返工" : item.name === `gh-${item.ticket}` ? "首次" : null;
     const usages = linked.map((session) => sessionTokens(session, window));
     const normalized = summary || "usage" in metadata;
     const tokens = normalized ? codexTokens(metadata.usage ? { input_tokens: metadata.usage.input, cached_input_tokens: metadata.usage.cached, output_tokens: metadata.usage.output } : undefined) : linked.length && usages.every((value) => value !== null) ? sumTokens(usages as Tokens[]) : null;
     const interval = span(item.start, item.end);
     const readOnly = metadata.permission === "read-only" || ["review", "research", "spec-review"].includes(seat);
-    const writeRows = savedRows.length ? [...savedRows] : transcriptRows.length ? [...transcriptRows] : [...item.raw];
-    const unified = read(item.files.get(".events.jsonl") ?? "");
-    const unifiedRows = item.ambiguity ? [] : jsonLines(unified.slice(0, unified.lastIndexOf("\n") + 1));
-    writeRows.push(...unifiedRows);
+    const unifiedRows = item.ambiguity ? [] : [...statRows(item.files.get(".events.jsonl") ?? "", "sealed")];
+    const writeRows = (savedRows.length ? savedRows : transcriptRows.length ? transcriptRows : item.raw).concat(unifiedRows);
     writeRows.sort((a, b) => (timestamp(a.created_at ?? a.timestamp ?? a._at ?? a.at) ?? "").localeCompare(timestamp(b.created_at ?? b.timestamp ?? b._at ?? b.at) ?? ""));
     const turns = item.ambiguity ? null : dispatchTurns(unifiedRows, item.raw, savedRows, transcriptRows, framework, linked, { startedAt: item.start, cutoffAt: item.end });
     const edit = readOnly ? undefined : (framework === "codex" ? linked.flatMap((session) => {
@@ -760,6 +758,42 @@ const collect = (root: string, spec: number, tickets: Set<number>, sessions: str
     missing };
 };
 
+const commentByteLimit = 262_144;
+
+const compactCard = (card: ReturnType<typeof collect>) => {
+  const omitted: string[] = [];
+  const omit = <T extends object, K extends keyof T & string>(source: T, prefix: string, ...keys: K[]): Omit<T, K> => {
+    const kept = { ...source };
+    for (const key of keys) {
+      delete kept[key];
+      omitted.push(prefix + key);
+    }
+    return kept;
+  };
+  const { verification, cockpit } = card;
+  return {
+    ...omit(card, "", "mainSessions", "subagents", "subagentAnomalies", "dispatchLanes", "dispatches", "time", "overhead", "usage", "missing"),
+    verification: { ...verification, value: verification.value && omit(verification.value, "verification.value.", "runs", ...(verification.value.failureCases ? ["failureCases" as const] : [])) },
+    cockpit: Object.fromEntries(Object.entries(omit(cockpit, "cockpit.", "seats")).map(([name, metric]) =>
+      [name, omit(metric, `cockpit.${name}.`, "anomalies")])),
+    omitted,
+  };
+};
+
+const scorecardComment = (card: ReturnType<typeof collect>, json: string, out?: string) => {
+  const render = (data: string, note = "") => `${marker}\n<details>\n<summary>spec #${card.spec} 过程评分表${note ? "，精简版" : ""}（截点：${card.cutoffAt ?? "未记录"}）</summary>\n\n${note ? `${note}\n\n` : ""}\x60\x60\x60json\n${data}\n\x60\x60\x60\n</details>`;
+  const full = render(json.trimEnd());
+  if (Buffer.byteLength(full) <= commentByteLimit) return { body: full, notice: "" };
+  const notice = out ? `完整数据的本机 --out 路径：${JSON.stringify(out)}。` : "未指定 --out，完整数据仅输出到标准输出，未保存到文件。";
+  const note = `完整评论超过 GitHub 单条评论上限，省略字段见 omitted。${notice}`;
+  const compact = compactCard(card);
+  for (const indent of [2, 0]) {
+    const body = render(JSON.stringify(compact, null, indent), note);
+    if (Buffer.byteLength(body) <= commentByteLimit) return { body, notice };
+  }
+  throw new CheckFailure(`精简版保留汇总和全部记录关联后仍超过 GitHub 单条评论上限，未发布。${notice}`);
+};
+
 const scorecard = (values: Values, numbers: number[]): void => {
   const spec = numbers[0];
   const api = github(true);
@@ -784,7 +818,7 @@ const scorecard = (values: Values, numbers: number[]): void => {
   const endpoint = api.endpoint;
   const existing = comments(endpoint(spec)).filter((comment) => marked(comment.body));
   if (existing.length > 1) throw new CheckFailure("spec 上有多条评分表评论，请设计负责人先合并重复评论。");
-  const body = `${marker}\n<details>\n<summary>spec #${spec} 过程评分表（截点：${card.cutoffAt ?? "未记录"}）</summary>\n\n\x60\x60\x60json\n${json.trimEnd()}\n\x60\x60\x60\n</details>`;
+  const { body, notice } = scorecardComment(card, json, values.out as string | undefined);
   if (values["dry-run"]) {
     console.error(`评分表评论预览：${existing.length ? "更新" : "新建"} spec #${spec}；不写 GitHub。\n${body}`);
     return;
@@ -799,7 +833,7 @@ const scorecard = (values: Values, numbers: number[]): void => {
       const found = comments(issue).find((comment) => comment.body === body);
       return found ? JSON.stringify(found) : undefined;
     });
-    console.error(`已${existing.length ? "更新" : "发布"} spec #${spec} 评分表评论。`);
+    console.error(`已${existing.length ? "更新" : "发布"} spec #${spec} 评分表评论${notice ? "（精简版）" : ""}。${notice}`);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 };
 
@@ -809,7 +843,8 @@ export const scorecardCommand: Command = {
   execute: scorecard,
   help: `${entry} scorecard <spec> [--record <精确记录名>…] [--session <主会话.jsonl>…] [--out <文件>] [--post] [--dry-run]
 采集过程数据 JSON；默认标准输出，--out 写 UTF-8 文件，--session 可重复（包括写 spec 的会话）。
---post 以稳定标记发布折叠评论，重跑更新原评论；--dry-run 仍采集和显示 JSON，但不写文件或评论。
+--post 以稳定标记发布折叠评论，重跑更新原评论。整条评论超过 ${commentByteLimit.toLocaleString("en-US")} 个 UTF-8 字节时只发精简版：保留总数、工单统计、验证合计和记录关联，omitted 列出省略字段。精简后仍超限则退出 1，不改评论。--out 始终保存完整数据；不传则仅输出到标准输出。
+--dry-run 显示完整 JSON 和请求发布的评论预览，不写文件或评论。
 --record 可重复，只接受不含路径、扩展名或通配符的精确派发名；正常调用持久登记到主工作区
 .codex-runs/scorecard-records.json，重复登记幂等，跨 spec 或规范归属冲突拒绝；重跑和 cleanup 自动读取。
 --dry-run 仅预览关联，不持久登记；缺失记录保留占位和 missing，不搜索任意外部目录。
@@ -823,6 +858,7 @@ startedAt/cutoffAt 是采集窗边界；cutoffAt 优先显式封账时间，再�
 verification：在完整台账按 invocationId/parentInvocationId 建关系，只计无子调用且 verification 非 null 的实际执行节点；
 旧行没有调用身份时保持原口径，不按时间重叠猜归属；身份重复、断链、成环时验证统计为 null 并记录原因。读取实际 layer；逐行给对象、调用方、排队分钟、运行分钟、退出码；
 fullCount/fullMinutes 只汇总 full，staticCount 只汇总 static；缺台账为 null（未记录）。
+完整验证逐行保留失败用例和日志。failureCases 按用例列失败次数 count 和总失败次数 totalFailures：同分支、对象及命令到随后一次完整通过，非测试代码指纹始终相同记 unchanged（疑似误报，不是定论），有变化记 changed；无通过、时段重叠或缺指纹记 unknown，不算误报；failureCaseCounts 汇总三类的用例失败次数，精简评论保留这些合计。只排除 test/tests/__tests__/e2e 目录及常用测试文件名，其余跟踪路径保守视为产品；未识别或旧行无用例名计入 unidentifiedFailures。
 验证程序无法启动时 verification=null，不计验证次数或分钟，计入 failures.verificationLaunch；正常启动后即使验证失败仍记录。
 merges：landCount 计全部 land 调用；fullVerificationFailures 只计 caller=land 的 full 验证非零退出；verify、pr-check 不计入该项。
 stops 按 land 的 step 分 rebaseConflict、installFailure、verificationFailure、pushFailure、other。

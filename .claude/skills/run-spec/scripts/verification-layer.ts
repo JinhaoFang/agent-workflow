@@ -16,7 +16,7 @@ import { git, type DispatchConfig, type Values } from "./shared.ts";
 export type VerificationLayer = "full" | "static";
 type Selection = { layer: VerificationLayer; reason: string; command: string[] };
 
-const pathsFromGit = (root: string, args: string[]): string[] => {
+export const pathsFromGit = (root: string, args: string[]): string[] => {
   const result = spawnSync("git", args, {
     cwd: root,
     encoding: "utf8",
