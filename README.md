@@ -4,7 +4,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-You settle the direction with one agent. It splits the work into tickets, hands them to other agents, then accepts, merges, trial-runs and reviews what comes back. You get one pull request and a report.
+You settle the direction with one agent. It splits the work into tickets, hands them to other agents, accepts and merges what comes back, then arranges a trial run and an independent review. You get one pull request and a report.
 
 It installs into your repository as a few agent skills. The work is written up as a GitHub issue, called a spec, and its tickets are sub-issues. You can talk to Claude Code, Codex or pi; the agents doing the work can also be agy. You choose which agent and model takes which job.
 
@@ -30,7 +30,7 @@ flowchart TB
     trial("`**Trial run, then review**
     on real data`")
     work --> land --> trial
-    trial -. "serious problems left" .-> work
+    trial -. "trial run failed, or serious problems left" .-> work
   end
   subgraph c["Hand over"]
     direction LR
@@ -100,22 +100,22 @@ Both specs are in Chinese, which brings up the main limitation:
 
 **Good to know**
 
-- Do not commit until step 3 is finished. It sets up `.gitignore` so that skill files stay out of git; what you commit is `skills-lock.json` plus the generated documents and configuration. On another machine, install the skills again.
+- Keep the installed skill folders out of git until step 3 has set up `.gitignore`. After that, what gets committed is `skills-lock.json` plus the generated documents and configuration. On another machine, install the skills again.
 - Slash commands are written the Claude Code way. In Codex type `$setup-run-spec`, in pi `/skill:setup-run-spec`.
 - If your repository has a UI, add `--skill ui-design` to the second command. Add `--skill verification` for a repeatable way to test the real product.
-- Keep `-a claude-code`, because the script paths depend on it. Drop `-a codex` if you do not use Codex.
+- Keep `-a claude-code`, because the script paths depend on it. Drop `-a codex` only if Claude Code is the one agent you use; pi and agy need it too.
 - `#workflow-v8.1` is a version tag, so your copy does not move with `main`. To upgrade, see [docs/upgrading.md](docs/upgrading.md) (in Chinese).
 
 ## Daily use
 
 1. Talk through what you want to build: `/grill-with-docs`.
-2. Turn it into a spec and tickets: `/to-spec`, then `/to-tickets`.
-3. Say "run spec #12", where `#12` is the spec's issue number. The agent goes from picking tickets to opening the pull request. Tickets merge only into the `spec/12-…` branch; `main` is yours to merge.
+2. If it has a UI, ask for a prototype and try it until it is what you want. Then turn the plan into a spec and tickets: `/to-spec`, `/to-tickets`.
+3. In a new session, say "You are the design lead. Run spec #12", where `#12` is the spec's issue number. The agent goes from picking tickets to opening the pull request. Tickets merge only into the `spec/12-…` branch; `main` is yours to merge.
 4. To see progress, open <http://127.0.0.1:47185/>. The page starts by itself when the first ticket is dispatched.
 
 ![Local progress page: tickets finished at the top, recent events on the left, each seat's agent, model and status on the right](docs/assets/progress.webp)
 
-The first two steps use Matt Pocock's skills, the last two use `run-spec`. Which agent and model takes which role is set in your own `~/.config/agent-workflow/seats.json`; the format is in [seats.md](.claude/skills/setup-run-spec/seats.md).
+The first two steps use Matt Pocock's skills, the last two use `run-spec`. Which agent and model takes which role is set in your own `seats.json`, by default in `~/.config/agent-workflow/`; the format is in [seats.md](.claude/skills/setup-run-spec/seats.md).
 
 ## Skills
 

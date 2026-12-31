@@ -95,22 +95,22 @@ flowchart TB
 
 **要知道的**
 
-- 第 3 步做完之前先别提交。它会写好 `.gitignore`，之后技能文件不进 git，进 git 的是 `skills-lock.json` 和生成的文档、配置。换一台机器要重装一次技能。
+- 第 3 步写好 `.gitignore` 以前，别把装好的技能目录加进 git。之后进 git 的是 `skills-lock.json` 和生成的文档、配置。换一台机器要重装一次技能。
 - 斜杠命令是 Claude Code 的写法。Codex 里写 `$setup-run-spec`，pi 里写 `/skill:setup-run-spec`。
 - 有界面的仓库，第二条命令加上 `--skill ui-design`；想让实测有固定办法的加上 `--skill verification`。
-- `-a claude-code` 要留着，脚本路径以它为准；不用 Codex 的可以去掉 `-a codex`。
+- `-a claude-code` 要留着，脚本路径以它为准；只用 Claude Code 一种 agent 时才能去掉 `-a codex`，pi 和 agy 也要用它。
 - `#workflow-v8.1` 是版本标签，装好以后不会跟着 `main` 变。升级见 [docs/upgrading.md](docs/upgrading.md)。
 
 ## 日常使用
 
 1. 和 agent 聊清楚要做什么：`/grill-with-docs`。
-2. 写成 spec、拆成工单：`/to-spec`、`/to-tickets`。
-3. 对它说“执行 spec #12”，`#12` 是 spec 那个 issue 的号。它从选工单一直做到开 PR；工单只合进 `spec/12-…` 分支，`main` 由你合并。
+2. 有界面的，先让它做个原型，你试到满意。再写成 spec、拆成工单：`/to-spec`、`/to-tickets`。
+3. 开一个新会话，说“你的角色是设计负责人，执行 spec #12”，`#12` 是 spec 那个 issue 的号。它从选工单一直做到开 PR；工单只合进 `spec/12-…` 分支，`main` 由你合并。
 4. 想看进度，打开 <http://127.0.0.1:47185/>。派发第一张工单时它会自动启动。
 
 ![进展页：上面是做了多少张工单，左边是刚发生的事，右边是每个席位用的模型和在不在做](docs/assets/progress.webp)
 
-前两步用的是 Matt Pocock 的技能，后两步用本仓库的 `run-spec`。哪个角色用哪个 agent 和模型，写在你自己的 `~/.config/agent-workflow/seats.json`，写法见 [seats.md](.claude/skills/setup-run-spec/seats.md)。
+前两步用的是 Matt Pocock 的技能，后两步用本仓库的 `run-spec`。哪个角色用哪个 agent 和模型，写在你自己的 `seats.json`，默认放在 `~/.config/agent-workflow/`，写法见 [seats.md](.claude/skills/setup-run-spec/seats.md)。
 
 ## 技能
 
