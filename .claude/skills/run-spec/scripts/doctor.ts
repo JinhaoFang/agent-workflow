@@ -8,7 +8,7 @@
  * symlinks and git probes;
  * artifact/record directories are real directories.
  * 技能隔离按已配置席位所用框架的适配器 isolationArgs 检查，不限制安装目录。
- * review-spec、watch 通过工具裁剪隔离，沿用现有调用方式。
+ * review-spec 通过工具裁剪隔离，沿用现有调用方式。
  * Missing prerequisites exit 1; unexpected probe/runtime errors exit 2.
  * Probe configured framework CLIs; optional config values show their source.
  * Invalid optional configuration exits 2, preserving existing prerequisite exits.
@@ -24,6 +24,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -31,7 +33,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { adapters } from "./dispatch/adapters.ts";
+import { adapters, adapterFor } from "./dispatch/adapters.ts";
 import type { SeatSettings } from "./dispatch/adapter.ts";
 import { frameworkSettings, resolveSeat, seatNames, SeatConfigError } from "./dispatch/settings.ts";
 import {
@@ -361,11 +363,19 @@ const doctor = async (values: Values): Promise<void> => {
   );
   if (config) {
     const seats = config.seatConfiguration;
+    for (const [layer, file] of [[seats.user, seats.userFile], [seats.repository, join(root, "docs/agents/run-spec.json")]] as const) {
+      if (Object.hasOwn(layer.seats ?? {}, "watch")) check(`已移除配置 ${file} 的 seats.watch`, `删除 ${file} 中的 seats.watch 配置。`, () => {
+        throw new CheckFailure("seats.watch 已移除，其他子命令忽略此项。");
+      });
+    }
     const used = new Map<string, SeatSettings>();
+    const agyProfiles = new Map<string, SeatSettings>();
     const fallbacks = new Map<string, string[]>();
     const losses = new Map<string, { loss: string; seats: Set<string> }>();
     const unavailable = new Map<string, { seats: Set<string>; readOnly: boolean }>();
     console.log(`用户席位配置：${seats.userFile}；${seats.userExists ? "已读取" : "文件不存在，使用仓库和内置默认"}`);
+    if (!seats.userExists) console.log(`提示：可在 ${seats.userFile} 创建个人席位配置，按 seats 配置席位、按 agents 配置框架路径和并发；当前继续使用仓库和内置默认。`);
+    if (!Object.hasOwn(seats.workTypes, "试跑")) console.log('提示：可在 docs/agents/run-spec.json 的 workTypes 中加入 "试跑": "以使用者的身份从真实入口走目标场景"。');
     console.log(`工作类型词表：${Object.entries(seats.workTypes).map(([name, description]) => `${name}（${description}）`).join("、") || "无"}；来源：仓库`);
     for (const seat of seatNames) {
       for (const workType of ["default", ...Object.keys(seats.workTypes)]) {
@@ -377,6 +387,12 @@ const doctor = async (values: Values): Promise<void> => {
           }
           for (const [index, settings] of entries.entries()) {
             used.set(settings.agent, settings);
+            if (settings.agent === "agy") agyProfiles.set(JSON.stringify([settings.model, settings.effort]), settings);
+            if (seat === "spec-review") check(`受限席位 ${seat}.${workType}`, "将此席位改为支持 restrictedCommand 的框架。", () => {
+              const supported = Object.values(adapters).filter(adapter => adapter.restrictedCommand).map(adapter => adapter.id);
+              requireCheck(!!adapterFor(settings.agent).restrictedCommand, `${settings.agent} 不支持受限调用；当前支持：${supported.join("、")}。`);
+              return settings.agent;
+            }, true);
             console.log(`${seat}.${workType}${entries.length > 1 ? `[${index}]` : ""}：框架：${settings.agent}；模型：${settings.model ?? "框架默认"}；强度：${settings.effort ?? "框架默认"}；权限：${settings.permission}${compactSources(settings.sources ?? {}, { agent: "框架", model: "模型", effort: "强度", permission: "权限" })}`);
             const adapter = adapters[settings.agent];
             if (!adapter) {
@@ -418,6 +434,42 @@ const doctor = async (values: Values): Promise<void> => {
         return `${detection.version ?? "版本未知"}；路径：${path}；来源：${settings.sources.path}`;
       });
     }
+    for (const settings of agyProfiles.values()) {
+      await check(`agy 模型与强度 ${settings.model ?? "框架默认"}/${settings.effort ?? "框架默认"}`, "使用 agy /model 和 /effort 返回的完整模型 ID 与支持的强度，拒绝会被补全的裸模型前缀。", async () => {
+        const detection = await adapterFor("agy").detect({ env: process.env, settings });
+        requireCheck(detection.installed && !!detection.launcher, "agy CLI 不可用，无法零配额校验。");
+        const launcher = detection.launcher!;
+        const query = (name: string, effort: boolean): Record<string, any> => {
+          const args = [...launcher.args, ...(settings.model ? ["--model", settings.model] : []), ...(effort && settings.effort ? ["--effort", settings.effort] : []), "--output-format", "json", "-p", `/${name}`];
+          const result = spawnSync(launcher.executable, args, { cwd: root, env: process.env, encoding: "utf8", shell: false, windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 });
+          let value;
+          try { value = JSON.parse(result.stdout); } catch {}
+          requireCheck(!result.error && result.status === 0 && value?.status === "SUCCESS" && value.command?.name === name && value.command?.data && value.usage?.total_tokens === 0 && value.duration_seconds === 0, `agy /${name} 零配额校验失败：${value?.error || result.error?.message || result.stderr?.trim() || "未返回有效的零配额 JSON"}`);
+          return value.command.data;
+        };
+        const model = query("model", false);
+        requireCheck(typeof model.id === "string" && (!settings.model || model.id === settings.model), `模型名必须使用完整有效 ID：配置 ${settings.model}，agy 返回 ${model.id}；不能使用裸前缀或别名。`);
+        const effort = query("effort", true);
+        requireCheck(typeof effort.current === "string" && (!settings.effort || effort.current === settings.effort) && (effort.adjustable !== true || Array.isArray(effort.available) && effort.available.includes(effort.current)), `agy 不支持所配强度 ${settings.effort ?? "框架默认"}。`);
+        return `模型：${model.id}；强度：${effort.current}；/model 与 /effort 均 total_tokens=0、duration_seconds=0`;
+      });
+    }
+    if (used.has("agy")) check("agy 单文件截断风险", "将超限规则或技能拆成入口与按需读取的参考文件。", () => {
+      const files = new Set<string>();
+      for (const file of [join(root, "AGENTS.md"), join(root, "GEMINI.md")]) if (isFile(file)) files.add(realpathSync(file));
+      for (const base of [join(root, ".claude/skills"), join(root, ".agents/skills")]) {
+        if (!existsSync(base)) continue;
+        for (const name of readdirSync(base)) {
+          const file = join(base, name, "SKILL.md");
+          if (isFile(file)) files.add(realpathSync(file));
+        }
+      }
+      for (const file of files) {
+        const size = statSync(file).size;
+        if (size > 24000) console.log(`提示：agy 单文件截断风险：${file} 为 ${size} 字节，超过 24 KB（24000 字节）。`);
+      }
+      return `已扫描 ${files.size} 个根规则和已安装技能文件；阈值 24000 字节，超限仅提示`;
+    });
     for (const [agent] of used)
       check(`技能隔离 ${agent}`, `为 ${agent} 适配器提供屏蔽 run-spec、setup-run-spec 的 isolationArgs。`, () => {
         const adapter = adapters[agent];
@@ -426,7 +478,7 @@ const doctor = async (values: Values): Promise<void> => {
         requireCheck(Array.isArray(args) && args.length > 0 && args.every(arg => typeof arg === "string" && arg.trim().length > 0), "适配器 isolationArgs 未提供有效的技能隔离参数。");
         return "适配器 isolationArgs 提供 run-spec、setup-run-spec 屏蔽参数";
       });
-    console.log("技能隔离说明：review-spec、watch 通过工具裁剪隔离，不另加技能隔离开关。");
+    console.log("技能隔离说明：review-spec 通过工具裁剪隔离，不另加技能隔离开关。");
     check("兼容配置 codexSandbox/codexConcurrency", "权限建议迁到 seats.engineering.default.permission，并发迁到 agents.codex.concurrency。", () =>
       `codexSandbox=${config!.codexSandbox ?? "未配置，工程权限取席位配置"}（来源：仓库旧项，仅作工程 Codex 的兼容默认）；codexConcurrency=${config!.codexConcurrency}（来源：${frameworkSettings(seats, "codex").sources.concurrency}）；建议改用 seats/agents，新席位字段优先。`);
   }
@@ -462,11 +514,6 @@ const doctor = async (values: Values): Promise<void> => {
       );
       return `实际取值 ${JSON.stringify(effective)}；来源：${config!.optionalSources.verificationEnv}；各变量来源：${JSON.stringify(sources)}`;
     },
-  );
-  check(
-    "过时配置 dispatchScript",
-    "删除执行配置中的 dispatchScript；run-spec 已自带派发层。",
-    () => config?.dispatchScript === undefined ? "未配置，无需处理" : "已忽略 dispatchScript，可以删除；来源：仓库 run-spec.json.dispatchScript；派发使用 run-spec 内置入口。",
   );
   const directories: [string, string, boolean][] = [
     ["派发记录目录", ".codex-runs", false],
@@ -573,8 +620,12 @@ export const doctorCommand: Command = {
   help: `${entry} doctor
 只读自检，逐项输出通过、不通过和修法，不改仓库、不改 GitHub。
 席位每个已配置的档（含 default、review 列表各项）一行，列出框架、模型、强度、权限；来源仅列非内置项，用参数、环境、仓库、用户层名。
-词表内未配档的席位按类型合并提示回落 default；框架路径、并发各展示一次，默认不展开席位 JSON。
-用户文件 $XDG_CONFIG_HOME/agent-workflow/seats.json（默认 ~/.config/agent-workflow/seats.json）不存在时使用默认；格式错误退出 2。
+仓库 workTypes 未登记「试跑」时提示添加位置和示例，不影响通过。词表内未配档的席位按类型合并提示回落 default；框架路径、并发各展示一次，默认不展开席位 JSON。
+用户文件 $XDG_CONFIG_HOME/agent-workflow/seats.json（默认 ~/.config/agent-workflow/seats.json）不存在时提示创建路径并使用默认；格式错误退出 2。
+已移除的席位配置会指出来源和删除位置，其他子命令忽略此项。
+spec-review 必须选择提供 restrictedCommand 的适配器；不支持时退出 1 并列出当前可用框架。
+使用 agy 的每组模型/强度通过 --output-format json -p /model、/effort 零配额查询校验，拒绝裸模型前缀与无效强度；
+根 AGENTS.md、GEMINI.md 和已安装 SKILL.md 单文件超过 24 KB（24000 字节）时提示截断风险，不判失败。
 优先级：参数 > 环境变量 > 仓库 > 用户 > 内置；空环境值视为未设置；框架路径和并发放 agents，报告各框架安装情况。
 权限映射损失直接取适配器 permissions，合并涉及席位提示；未接适配器也合并提示不可用。
 词表内用户未配档只提示；codexSandbox/codexConcurrency 继续兼容并建议迁移。
@@ -586,8 +637,8 @@ GitHub 的 role:engineering、role:design、ready-for-human 标签、只允许 m
 Matt 的工单约定和领域文档说明，安装 triage 时检查分诊标签说明；
 技能隔离逐个检查已配置席位所用框架的适配器 isolationArgs，须提供非空隔离参数以屏蔽 run-spec、setup-run-spec，缺少时报失败；
 两项技能装在 .claude/skills 或共享目录 .agents/skills 都正常，不按安装目录判定隔离；
-review-spec、watch 通过工具裁剪隔离，不另加技能隔离开关；
-执行配置完整；dispatchScript 不再使用，存在时提示可删除；验收产物目录、.codex-runs 目录和每个 worktree 软链接目录被 git 忽略；
+review-spec 通过工具裁剪隔离，不另加技能隔离开关；
+执行配置完整；验收产物目录、.codex-runs 目录和每个 worktree 软链接目录被 git 忽略；
 报告可选配置 codexConcurrency、prCheckCommand、verificationEnv、exclusiveVerification、disposableIgnored 的实际取值及来源；
 报告 staticCheckCommand（默认 null，未配置）、staticOnlyPaths（默认 []）的实际取值及来源；
 staticCheckCommand 为非空参数数组；staticOnlyPaths 为非空单行 gitignore 模式的数组，不能含 NUL；

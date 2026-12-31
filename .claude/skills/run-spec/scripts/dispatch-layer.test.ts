@@ -37,6 +37,9 @@ if (args.includes('--version')) { if (process.env.CASE === 'version-failure') pr
 const stdin = fs.readFileSync(0, 'utf8');
 fs.writeFileSync('captured.json', JSON.stringify({args,stdin}));
 if (process.env.CASE === 'hold') { setInterval(() => {}, 1000); }
+else if (process.env.CASE === 'hold-tree') {
+  require('node:child_process').spawn(process.execPath, ['-e', "const fs=require('node:fs'); process.on('SIGTERM',()=>fs.writeFileSync('forwarded','SIGTERM')); fs.writeFileSync('descendant',String(process.pid)); setInterval(()=>{},1000)"], {stdio:'ignore'});
+}
 else {
   const events = ${JSON.stringify(events)};
   for (const event of events) {
@@ -46,6 +49,11 @@ else {
   if (process.env.CASE === 'failed') console.log(JSON.stringify({type:'turn.failed',error:{message:'模型拒绝任务'}}));
   if (process.env.CASE === 'nonzero') { console.error('agent stderr failure'); process.exitCode = 7; }
   fs.writeFileSync(args[args.indexOf('-o') + 1], ${JSON.stringify(sample.report)});
+  if (process.env.CASE === 'finished-pipe' || process.env.CASE === 'failed-pipe') {
+    const sub = require('node:child_process').spawn(process.execPath, [\"-e\", \"setTimeout(()=>require('node:fs').writeFileSync('pipe-ended', 'timeout'), 5000)\"], {stdio:'inherit'});
+    fs.writeFileSync('pipe-owner', String(sub.pid)); sub.unref();
+    if (process.env.CASE === 'failed-pipe') process.exitCode = 7;
+  }
   if (process.env.CASE === 'no-model') return;
   fs.mkdirSync(path.join(process.env.CODEX_HOME, 'sessions'), {recursive:true});
   fs.writeFileSync(path.join(process.env.CODEX_HOME,'sessions','rollout-sample-thread.jsonl'), JSON.stringify({type:'session_meta',payload:{id:'sample-thread',cwd:process.cwd()}})+'\\n'+JSON.stringify({type:'turn_context',payload:{model:'actual-model',effort:'high'}})+'\\n');
@@ -85,9 +93,9 @@ test("适配器登记后配置解析立即接受新框架，无需修改 setting
   }
 });
 
-test("限流样本只由 Codex 适配器识别，Claude 和 pi 不把相同文字判为可重排", () => {
+test("限流样本由 Codex 与 agy 识别，Claude 和 pi 不把相同文字判为可重排", () => {
   for (const [agent, adapter] of Object.entries(adapters)) {
-    assert.equal(adapter.isConcurrencyLimit("Concurrency limit exceeded for account"), agent === "codex");
+    assert.equal(adapter.isConcurrencyLimit("Concurrency limit exceeded for account"), ["codex", "agy"].includes(agent));
     assert.equal(adapter.isConcurrencyLimit("普通运行失败"), false);
   }
 });
@@ -111,7 +119,9 @@ test("built-in CLI matches recorded DispatchDock arguments, stdin, records and p
     assert.deepEqual(read(".log").trim().split("\n").map(line => { const { _at, ...event } = JSON.parse(line); assert.equal(typeof _at, "number"); return event; }), sample.raw);
     assert.deepEqual(read(".events.jsonl").trim().split("\n").map(line => { const { at, ...event } = JSON.parse(line); assert.equal(typeof at, "number"); return event; }), sample.unified);
     const progress = read(".progress.log").replaceAll(f.root, "<ROOT>").split("\n").map(line => line.startsWith("=== Codex 开始") ? line.replace(/  .* ===/, "  <TIME> ===") : line.replace(/^\[[^\]]+\] /, "[<TIME>] ").replace(/用时 \d+\.\d+ 分钟/, "用时 <MINUTES> 分钟")).join("\n");
-    assert.equal(progress, sample.progress);
+    const platformWarning = process.platform === "win32" ? "当前平台不使用 POSIX 进程组和 nice；按原优先级派发，不自动结束静默派发。" : "找不到可执行的 nice；按原优先级派发。";
+    if (process.platform === "win32") assert.ok(result.stdout.includes(platformWarning));
+    assert.equal(result.stdout.includes(platformWarning) ? progress.replace(`[<TIME>] 提示：${platformWarning}\n`, "") : progress, sample.progress);
     assert.equal(read(".md"), sample.report);
     assert.equal(f.summary().actualModel, "actual-model");
     assert.equal(f.summary().actualEffort, "high");
@@ -142,35 +152,46 @@ for (const [scenario, status, success, usage] of [["nonzero", 7, false, true], [
   });
 }
 
-test("built-in CLI signal preserves interrupted registry and live orphan slot without a false footer", async () => {
+for (const signal of ["SIGKILL", "SIGTERM"] as const) test(signal === "SIGKILL" ? "派发进程被 SIGKILL 后孤儿继续占名额" : "派发进程收到 SIGTERM 后组长与拒绝退出的后代都已结束", { skip: process.platform === "win32" }, async () => {
   const f = fixture();
-  let agentPid: number | undefined;
-  const child = spawn(process.execPath, [entry, ...sample.task], { cwd: f.root, env: { ...f.env, CASE: "hold" }, stdio: "ignore" });
+  const forced = signal === "SIGKILL";
+  let agentPid: number | undefined, descendant: number | undefined;
+  const child = spawn(process.execPath, [entry, ...sample.task], { cwd: f.root, env: { ...f.env, CASE: forced ? "hold" : "hold-tree" }, stdio: "ignore" });
   try {
     const deadline = Date.now() + 10000;
-    while (!existsSync(join(f.root, "captured.json"))) {
+    while (!existsSync(join(f.root, forced ? "captured.json" : "descendant"))) {
       assert.ok(Date.now() < deadline, "假 Codex 没有启动");
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     const rows = () => readFileSync(join(f.home, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     agentPid = rows().find(row => row.event === "spawned").agentPid;
+    if (!forced) descendant = Number(readFileSync(join(f.root, "descendant"), "utf8"));
     const exited = once(child, "exit");
-    child.kill("SIGTERM");
-    const [code] = await exited;
-    assert.equal(code, 1);
-    assert.equal(rows().at(-1).event, "interrupted");
+    child.kill(signal);
+    const [code, reason] = await exited;
+    assert.equal(code, forced ? null : 1);
+    assert.equal(reason, forced ? signal : null);
+    assert.equal(rows().at(-1).event, forced ? "spawned" : "interrupted");
     assert.ok(!rows().some(row => row.event === "end"));
     const progress = readFileSync(join(f.root, ".codex-runs/sample.progress.log"), "utf8");
-    assert.match(progress, /派发脚本收到 SIGTERM/);
+    if (!forced) {
+      assert.match(progress, /派发脚本收到 SIGTERM/);
+      assert.equal(readFileSync(join(f.root, "forwarded"), "utf8"), signal);
+      for (const pid of [agentPid, descendant]) {
+        const state = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+        assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), `PID ${pid} 仍存活：${state.stdout}`);
+      }
+    }
     assert.doesNotMatch(progress, /Codex 结束/);
     const slots = spawnSync(process.execPath, [tickets, "slots"], { cwd: f.root, env: f.env, encoding: "utf8" });
     assert.equal(slots.status, 0, slots.stderr);
-    assert.match(slots.stdout, /名字：sample/);
-    assert.match(slots.stdout, /空余名额：1\/2/);
-    evidence("interrupted.txt", progress + slots.stdout + JSON.stringify(rows(), null, 2));
+    if (forced) assert.match(slots.stdout, /名字：sample/);
+    else assert.doesNotMatch(slots.stdout, /名字：sample/);
+    assert.match(slots.stdout, forced ? /空余名额：1\/2/ : /空余名额：2\/2/);
+    evidence(`interrupted-${signal}.txt`, progress + slots.stdout + JSON.stringify(rows(), null, 2));
   } finally {
     child.kill();
-    if (agentPid) { try { process.kill(agentPid); } catch {} }
+    for (const pid of [agentPid, descendant]) if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
     f.cleanup();
   }
 });
@@ -221,6 +242,25 @@ test("built-in CLI forwards model/effort/permission arguments and records actual
       assert.equal(f.summary().actualEffort, "high");
     } finally { f.cleanup(); }
   }
+});
+
+for (const scenario of ["finished-pipe", "failed-pipe"]) test(`框架已交付而子进程仍占输出管道：${scenario}`, { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const result = f.run(scenario);
+    const code = scenario === "finished-pipe" ? 0 : 7;
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    assert.match(result.stdout, /提示：.*子进程/);
+    const summary = f.summary();
+    assert.equal(summary.processExit, code);
+    assert.equal(summary.success, code === 0);
+    assert.equal(summary.failureReason, undefined);
+    assert.equal(readFileSync(join(f.root, ".codex-runs/sample.md"), "utf8"), sample.report);
+    assert.equal(existsSync(join(f.root, "pipe-ended")), false, "不能等到后台进程自行退出");
+    const pid = readFileSync(join(f.root, "pipe-owner"), "utf8");
+    const state = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
+    assert.ok(state.status === 1 || /^\s*[ZX]/.test(state.stdout), state.stdout);
+  } finally { f.cleanup(); }
 });
 
 test("built-in CLI records missing actual model as unknown and startup failures as runtime exit 2", () => {

@@ -462,10 +462,10 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
     "date": "2026-10-31",
     "asOf": "2026-10-30T17:38:27.951837+00:00",
     "timezone": "Asia/Taipei",
-    "title": "workflow-v3.1：把 PathJX 实测问题做进执行技能",
-    "goal": "把 PathJX #208、#209 实测暴露的问题（迁移记录第 80～87 条）做进执行技能。",
-    "scope": "范围是 run-spec、setup-run-spec 和本仓库规则文档；PathJX 的实测另开 spec。",
-    "result": "workflow-v3.1 交付，13 张工单全部关闭，含收尾返工 #104、#105、PathJX 验证 spec 审查暴露的 #106，以及本次汇报套用时暴露的模板返工 #108；目标核对六项全部达成。",
+    "title": "workflow-v3.1：把仓库甲实测问题做进执行技能",
+    "goal": "把仓库甲 #208、#209 实测暴露的问题（迁移记录第 80～87 条）做进执行技能。",
+    "scope": "范围是 run-spec、setup-run-spec 和本仓库规则文档；仓库甲的实测另开 spec。",
+    "result": "workflow-v3.1 交付，13 张工单全部关闭，含收尾返工 #104、#105、仓库甲验证 spec 审查暴露的 #106，以及本次汇报套用时暴露的模板返工 #108；目标核对六项全部达成。",
     "pr": 107,
     "prState": "待合并",
     "ciUrl": "https://github.com/JinhaoFang/video-studio/actions/runs/41086408933",
@@ -479,7 +479,7 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
       "默认",
       "解决什么"
     ],
-    "limit": "PR #107 待合并；打 workflow-v3.1 tag、空仓库安装实测和其他仓库重装由设计负责人合并后完成。PathJX 的实际效果由验证 spec #233 检验。两个主会话范围有包含关系，成本图与比值只用 spec 创建之后的一条。",
+    "limit": "PR #107 待合并；打 workflow-v3.1 tag、空仓库安装实测和其他仓库重装由设计负责人合并后完成。仓库甲的实际效果由验证 spec #233 检验。两个主会话范围有包含关系，成本图与比值只用 spec 创建之后的一条。",
     "dispatchNote": "起止取各进度日志首行和最后一条时间戳；原有九次为 10 月 30 日，首轮汇报与 #108 为 10 月 31 日，统一 Asia/Taipei（UTC+8）。分钟由差值计算。设计工单只有关闭时刻，合在一行画点；实际起止、分钟未知。累计用时含并行，不含两个审查子代理。",
     "repoUrl": "https://github.com/JinhaoFang/video-studio",
     "sourceRef": "06fe379dd1223e8f103b0f444d5e94d79ba5cb34",
@@ -554,14 +554,14 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "delivery",
-    "label": "以 PathJX spec #27 为底重做汇报",
+    "label": "以仓库甲 spec #27 为底重做汇报",
     "tickets": [
       95,
       99,
       105,
       108
     ],
-    "meaning": "以 PathJX spec #27 为底，先报交付和目标；缺项显示未知，多目标、两条主会话和三列领域表均由数据驱动，关键实测正文加句末证据链接。"
+    "meaning": "以仓库甲 spec #27 为底，先报交付和目标；缺项显示未知，多目标、两条主会话和三列领域表均由数据驱动，关键实测正文加句末证据链接。"
   },
   {
     "type": "delivery",
@@ -642,7 +642,7 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
     "type": "milestone",
     "at": "2026-10-30T16:02:53Z",
     "label": "保护范围返工验收",
-    "detail": "PathJX 验证 spec 的独立审查发现问题，#106 收窄保护目录。",
+    "detail": "仓库甲验证 spec 的独立审查发现问题，#106 收窄保护目录。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/106#issuecomment-6527284199"
   },
   {
@@ -670,11 +670,11 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "review",
-    "id": "pathjx-233-pre",
-    "label": "PathJX 验证 spec 的独立审查",
-    "source": "https://github.com/JinhaoFang/PathJX-01/issues/233",
+    "id": "a-233-pre",
+    "label": "仓库甲验证 spec 的独立审查",
+    "source": "#",
     "status": "关联问题已处理",
-    "note": "本页只计与 #94 关联的保护范围问题，落到 #106；PathJX 审查全文的总发现数未知，不作推断。"
+    "note": "本页只计与 #94 关联的保护范围问题，落到 #106；仓库甲审查全文的总发现数未知，不作推断。"
   },
   {
     "type": "review",
@@ -756,10 +756,10 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "finding",
-    "id": "pathjx-protection",
-    "review": "pathjx-233-pre",
+    "id": "a-protection",
+    "review": "a-233-pre",
     "severity": "原记录未分级",
-    "label": "disposableIgnored 保护整个验收产物根目录，PathJX 测试输出删不掉",
+    "label": "disposableIgnored 保护整个验收产物根目录，仓库甲测试输出删不掉",
     "handling": "返工 #106",
     "detail": "保护范围改成 acceptanceRoot/spec-<S>/，.codex-runs 保持受保护；其他路径照常按模式处理。",
     "status": "已处理"
@@ -774,14 +774,14 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   {
     "type": "decision",
     "owner": "用户",
-    "text": "汇报以 PathJX spec #27 为底，用量照报，但不和上一期比。",
+    "text": "汇报以仓库甲 spec #27 为底，用量照报，但不和上一期比。",
     "reason": "先看交付和结果，图只在更清楚时使用。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/94"
   },
   {
     "type": "decision",
     "owner": "设计负责人",
-    "text": "合并 video-studio PR #93、PathJX PR #227 和 #228、design-system PR #84。",
+    "text": "合并 video-studio PR #93、仓库甲 PR #227 和 #228、design-system PR #84。",
     "reason": "属于全权负责的授权范围；#84 对应本 spec 的旧技能卸载。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/94#issuecomment-6530845362"
   },
@@ -843,9 +843,9 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "problem",
-    "label": "#98 保护目录过宽，未对照 PathJX 目录结构",
+    "label": "#98 保护目录过宽，未对照仓库甲目录结构",
     "owner": "设计负责人验收遗漏",
-    "impact": "PathJX 验证 spec 的独立审查才发现测试输出删不掉；#106 把保护收窄到本 spec 的验收产物，并补回归验证。",
+    "impact": "仓库甲验证 spec 的独立审查才发现测试输出删不掉；#106 把保护收窄到本 spec 的验收产物，并补回归验证。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/106#issuecomment-6527284199"
   },
   {
@@ -889,11 +889,11 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "next",
-    "text": "下一步：PathJX 用 v3.1 跑验证 spec #233（工单 #234～#239，独立审查后已修订）：安装 v3.1、配置三项、收掉 #208 重测剩下的 U1–U7/D1–D10、验证工具链复用、清理本机 CI 旧现场、处理端到端超时，并重写 #208/#209 汇报。"
+    "text": "下一步：仓库甲用 v3.1 跑验证 spec #233（工单 #234～#239，独立审查后已修订）：安装 v3.1、配置三项、收掉 #208 重测剩下的 U1–U7/D1–D10、验证工具链复用、清理本机 CI 旧现场、处理端到端超时，并重写 #208/#209 汇报。"
   },
   {
     "type": "next",
-    "text": "PathJX #208 的目标只部分达到：重测报告最终版中，六个结果平均从 14.33 降到 7.00 个现行文件；设计负责人中途向用户报过的 12.33→6.33 是定稿前数字。本页采用最终口径，这不是本 spec 的实测成效。"
+    "text": "仓库甲 #208 的目标只部分达到：重测报告最终版中，六个结果平均从 14.33 降到 7.00 个现行文件；设计负责人中途向用户报过的 12.33→6.33 是定稿前数字。本页采用最终口径，这不是本 spec 的实测成效。"
   },
   {
     "type": "next",
@@ -901,7 +901,7 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "next",
-    "text": "合并后：设计负责人在合并提交上打 workflow-v3.1 tag，并在空仓库实测带点 tag 的安装命令；PathJX、design-system 重装后运行 doctor，产品线机器也要重装 v3.1 并补用户级语言偏好。"
+    "text": "合并后：设计负责人在合并提交上打 workflow-v3.1 tag，并在空仓库实测带点 tag 的安装命令；仓库甲、design-system 重装后运行 doctor，产品线机器也要重装 v3.1 并补用户级语言偏好。"
   },
   {
     "type": "next",
@@ -1009,13 +1009,13 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   },
   {
     "type": "source",
-    "label": "PathJX 验证 spec #233",
-    "url": "https://github.com/JinhaoFang/PathJX-01/issues/233"
+    "label": "仓库甲验证 spec #233",
+    "url": "#"
   },
   {
     "type": "ticket",
     "id": 95,
-    "title": "docs(skills): 汇报写法以 PathJX spec #27 为底重写",
+    "title": "docs(skills): 汇报写法以仓库甲 spec #27 为底重写",
     "role": "design",
     "status": "已关闭",
     "closed": "2026-10-30T13:42:18Z",
@@ -1414,7 +1414,7 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   {
     "type": "gap",
     "label": "目标核对六项",
-    "text": "goal-check.md 每项各一条 goal；两项篇幅与三项计数共五组对比条，accept 行为一项列表。六项均达成；PathJX 尚待实测的实际效果不算进本 spec。",
+    "text": "goal-check.md 每项各一条 goal；两项篇幅与三项计数共五组对比条，accept 行为一项列表。六项均达成；仓库甲尚待实测的实际效果不算进本 spec。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/94#issuecomment-6530845362"
   },
   {
@@ -1426,7 +1426,7 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   {
     "type": "gap",
     "label": "主会话 · 整个会话",
-    "text": "从首条带用量的回复 2026-10-30T13:04:34.266Z 至 2026-10-30T17:35:30.130Z，共 343 次去重回复；输入 69,332,112，其中缓存读取 68,655,234、创建 676,178，输出 261,596 tokens。包含 21:04 开始的 v3 复盘和 PathJX PR #227、#228 合并，不能全算给本 spec；只单列，不参与对比。",
+    "text": "从首条带用量的回复 2026-10-30T13:04:34.266Z 至 2026-10-30T17:35:30.130Z，共 343 次去重回复；输入 69,332,112，其中缓存读取 68,655,234、创建 676,178，输出 261,596 tokens。包含 21:04 开始的 v3 复盘和仓库甲 PR #227、#228 合并，不能全算给本 spec；只单列，不参与对比。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/94#issuecomment-6530845362"
   },
   {
@@ -1474,7 +1474,7 @@ spec #94（workflow-v3.1）第二轮单文件汇报，浏览器直接打开，�
   {
     "type": "gap",
     "label": "审查清单覆盖",
-    "text": "派发前只列三项必须改，收尾列四项全部发现，PathJX 验证 spec 只列关联 #106 的一项，共八项，不是三份全文的总发现数。#104/#105 合入后未单独复审，按验收实测收尾；#108 来自套用汇报时的发现，列在问题表，不虚构独立审查。",
+    "text": "派发前只列三项必须改，收尾列四项全部发现，仓库甲验证 spec 只列关联 #106 的一项，共八项，不是三份全文的总发现数。#104/#105 合入后未单独复审，按验收实测收尾；#108 来自套用汇报时的发现，列在问题表，不虚构独立审查。",
     "source": "https://github.com/JinhaoFang/video-studio/issues/94#issuecomment-6525368008"
   },
   {

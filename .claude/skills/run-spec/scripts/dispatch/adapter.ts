@@ -19,7 +19,7 @@ export type SeatSettings = {
   fallbackReason?: string | null;
 };
 export type Usage = { input: number; cached: number; output: number };
-export type Outcome = { success: boolean; usage: Usage | null; actualModel: string | null; actualEffort: string | null };
+export type Outcome = { success: boolean; usage: Usage | null; actualModel: string | null; actualEffort: string | null; sessionId?: string | null; sessionPath?: string | null };
 export type Detection = { installed: boolean; version: string | null; launcher?: { executable: string; args: string[] }; error?: string };
 export type Adapter = {
   id: string;
@@ -27,8 +27,8 @@ export type Adapter = {
   writesReport: boolean;
   isConcurrencyLimit(output: string): boolean;
   detect(input: { env: NodeJS.ProcessEnv; settings: SeatSettings }): Detection | Promise<Detection>;
-  command(input: { root: string; report: string; prompt: string; settings: SeatSettings; detection: Detection; env: NodeJS.ProcessEnv }): { executable: string; args: string[]; stdin: string };
-  restrictedCommand?(input: { root: string; prompt: string; settings: SeatSettings; detection: Detection; env: NodeJS.ProcessEnv; tools: "files" | "none" }): { executable: string; args: string[]; stdin: string };
+  command(input: { root: string; report: string; prompt: string; settings: SeatSettings; detection: Detection; env: NodeJS.ProcessEnv }): { executable: string; args: string[]; stdin: string; cleanup?: () => void };
+  restrictedCommand?(input: { root: string; prompt: string; settings: SeatSettings; detection: Detection; env: NodeJS.ProcessEnv }): { executable: string; args: string[]; stdin: string };
   mapLine(line: string, input: { root: string }): Event[];
   outcome(input: { code: number | null; failed: boolean; events: Event[]; settings: SeatSettings; root: string; recordsRoot?: string }): Outcome;
   isolationArgs(): string[];

@@ -87,7 +87,7 @@ else process.exitCode = 91;
   const run = (name: string, command: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}) => {
     const result = spawnSync(process.execPath, [cli, command, ...args], {
       cwd: root, encoding: "utf8", timeout: 15000,
-      env: { ...process.env, PATH: `${temporary}${delimiter}${process.env.PATH}`, ...extra },
+      env: { ...process.env, XDG_CONFIG_HOME: join(temporary, "xdg"), PATH: `${temporary}${delimiter}${process.env.PATH}`, ...extra },
     });
     assert.ifError(result.error);
     const directory = process.env.TICKET_4_EVIDENCE;

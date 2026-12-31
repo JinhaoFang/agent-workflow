@@ -1,5 +1,6 @@
 /**
- * 评分表的精确记录归属：正常登记写主工作区 version=1 文件，预览仅内存合并；
+ * 评分表的精确记录归属：数字 Issue 使用 version=1 关联文件；
+ * 正常登记写主工作区，预览仅内存合并。
  * 同名跨 spec 或与 gh-/review- 规范归属冲突时报错。目录锁串行更新，临时文件
  * 原子替换；重复登记不改文件。只保存关联，不授予任何原始记录的删除权限。
  */
@@ -7,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { alive } from "./dispatchdock.ts";
-import { matchesRecord, recordName } from "./shared.ts";
+import { issueNumber, matchesRecord, recordName } from "./shared.ts";
 
 export type RecordBinding = { spec: number; name: string; registeredAt: string };
 export const bindingFile = (root: string): string => join(root, ".codex-runs/scorecard-records.json");
@@ -30,7 +31,7 @@ const load = (root: string): RecordBinding[] => {
   if (value?.version !== 1 || !Array.isArray(value.records)) throw new Error("评分表记录归属文件无效，需要 version=1 和 records 数组。");
   const names = new Set<string>();
   for (const row of value.records) {
-    if (!row || !Number.isSafeInteger(row.spec) || row.spec < 1 || !validName(row.name) ||
+    if (!row || typeof row.spec !== "number" || issueNumber(String(row.spec)) !== row.spec || !validName(row.name) ||
       typeof row.registeredAt !== "string" || !Number.isFinite(Date.parse(row.registeredAt)))
       throw new Error("评分表记录归属文件包含无效记录。");
     if (names.has(row.name)) throw new Error(`评分表记录归属文件重复登记了 ${row.name}。`);
@@ -96,7 +97,7 @@ export const registerRecordBindings = (root: string, spec: number, tickets: Set<
     const previous = records.length;
     merge(records);
     if (records.length !== previous) {
-      records.sort((a, b) => a.spec - b.spec || a.name.localeCompare(b.name));
+      records.sort((a, b) => String(a.spec).localeCompare(String(b.spec), "en", { numeric: true }) || a.name.localeCompare(b.name));
       writeFileSync(temporary, JSON.stringify({ version: 1, records }, null, 2) + "\n", { flag: "wx" });
       renameSync(temporary, bindingFile(root));
     }

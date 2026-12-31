@@ -51,7 +51,6 @@ const prCheck = async (values: Values, numbers: number[]): Promise<void> => {
         {
           cwd: checkout,
           env: { ...process.env, ...verificationEnvironment(config, root) },
-          stdio: "inherit",
         },
       );
       if (result.error)

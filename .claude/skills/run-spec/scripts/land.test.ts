@@ -179,6 +179,7 @@ process.stdout.write(JSON.stringify(response.value));
       env: {
         ...process.env,
         PATH: `${temporary}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(temporary, "xdg"),
         LAND_FIXTURE_ROOT: temporary,
         LAND_VERIFY_EXIT: String(exit),
         LAND_INSTALL_EXIT: String(installExit),
@@ -329,6 +330,7 @@ else { fs.readFileSync(0, "utf8"); console.log(JSON.stringify({type:"turn.comple
       env: {
         ...process.env,
         PATH: `${f.temporary}${delimiter}${process.env.PATH}`,
+        XDG_CONFIG_HOME: join(f.temporary, "xdg"),
         CODEX_DISPATCH_HOME: join(f.temporary, "dispatch-home"),
         CODEX_DISPATCH_TEST_AGENT: script,
         RUN_SPEC_CODEX_CONCURRENCY: undefined,
@@ -1190,6 +1192,26 @@ test("land retains cloned repositories, empty directories and unusual paths, and
   }
 });
 
+test("忽略规则写到子目录、上层目录里没有被跟踪的文件时，每个文件只搬一次", () => {
+  const f = fixture();
+  try {
+    dispatchInstallation(f);
+    f.commit(".gitignore", `${readFileSync(join(f.worktree, ".gitignore"), "utf8")}public/episodes/\n`, f.worktree);
+    const media = join(f.worktree, "public/episodes/one");
+    mkdirSync(media, { recursive: true });
+    for (const name of ["events.json", "mix.wav", "plate.png"]) writeFileSync(join(media, name), name);
+    const result = f.run(["21"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /"public"：3 个文件/);
+    const kept = `${f.root}.worktrees/.kept/21`;
+    for (const name of ["events.json", "mix.wav", "plate.png"])
+      assert.equal(readFileSync(join(kept, "public/episodes/one", name), "utf8"), name);
+    assert.deepEqual(readdirSync(kept).filter((name) => name.startsWith(".previous")), []);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("land rebases, installs quietly, verifies, fast-forwards, pushes local origin and copies records/QA before deletion", () => {
   const f = fixture();
   try {
@@ -1755,4 +1777,445 @@ test("land does not reuse a completed journal for new commits on a recreated tic
   } finally {
     f.cleanup();
   }
+});
+
+const batchFixture = (scenario: string, second = "result.cjs") => {
+  const f = fixture();
+  const tree = (n: number) => `${f.root}.worktrees/${n}`;
+  const qa = (n: number) => join(f.config.acceptanceRoot, `spec-17/${n}/result.txt`);
+  const env = { ...process.env, PATH: `${f.temporary}${delimiter}${process.env.PATH}`,
+    CODEX_HOME: join(f.temporary, "codex"), CODEX_DISPATCH_HOME: join(f.temporary, "runs"), XDG_CONFIG_HOME: join(f.temporary, "config"),
+    COUNTER: join(f.temporary, "checks.jsonl") };
+  const reference = "out/reference";
+  mkdirSync(join(f.root, reference), { recursive: true });
+  writeFileSync(join(f.root, reference, "token"), "共享资料");
+  f.commit("verify.cjs", `const fs = require('node:fs');
+if (fs.readFileSync('out/reference/token','utf8') !== '共享资料') throw new Error('缺少配置的只读资料');
+const paths = ['ticket.txt','result.cjs','note.txt'].filter(p => fs.existsSync(p));
+if(fs.existsSync(process.env.COUNTER+'.interrupt')) { fs.unlinkSync(process.env.COUNTER+'.interrupt'); process.kill(process.ppid, 'SIGTERM'); process.exit(1); }
+fs.appendFileSync(process.env.COUNTER, JSON.stringify({layer:process.argv[2],paths})+'\\n');
+console.log('检查文件：'+paths.join(', '));
+if(paths.includes('result.cjs') && require('./result.cjs') !== 42) { console.error('result.cjs: 应返回 42'); process.exitCode=1; }
+`);
+  f.commit("docs/agents/run-spec.json", JSON.stringify({ ...f.config,
+    symlinkDirectories: [reference], verificationCommand: [process.execPath, "verify.cjs", "full"], staticCheckCommand: [process.execPath, "verify.cjs", "static"], staticOnlyPaths: ["*.txt"] }));
+  f.git(["push", "origin", f.integration]);
+  f.git(["worktree", "add", "-b", "ticket/22", tree(22), f.integration]);
+  f.commit(second, second.endsWith(".cjs") ? "module.exports = 42\n" : "静态改动\n", tree(22));
+  for (const n of [21, 22]) {
+    mkdirSync(join(tree(n), ".codex-runs"), { recursive: true });
+    writeFileSync(join(tree(n), `.codex-runs/gh-${n}.md`), `记录 ${n}`);
+    mkdirSync(join(tree(n), qa(n), ".."), { recursive: true });
+    symlinkSync(join(f.root, reference), join(tree(n), reference), "dir");
+    writeFileSync(join(tree(n), qa(n)), `产物 ${n}`);
+  }
+  writeFileSync(join(f.temporary, "gh"), `#!${process.execPath}
+const args = process.argv.slice(2);
+if(JSON.stringify(args)===JSON.stringify(['repo','view','--json','nameWithOwner'])) console.log('{"nameWithOwner":"fixture/repo"}');
+else if(args[0]==='api' && args[2]==='GET' && /^repos\\/fixture\\/repo\\/issues\\/(21|22|23)\\/parent$/.test(args[3])) console.log('{"number":17}');
+else if(args[0]==='api' && args[2]==='GET' && args[3]==='repos/fixture/repo/issues/17/sub_issues') console.log('[[{"number":21},{"number":22}]]');
+else process.exitCode=91;
+`);
+  const ledger = join(f.root, ".codex-runs/verification.jsonl");
+  const checks = () => readFileSync(env.COUNTER, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const base = f.git(["rev-parse", "HEAD"]);
+  const remoteHead = () => f.git(["--git-dir", f.remote, "rev-parse", `refs/heads/${f.integration}`]);
+  const heads = () => [21, 22].map((n) => f.git(["rev-parse", `ticket/${n}`]));
+  let index = 0;
+  const run = (args: string[], expected: number | "SIGTERM" = 0) => {
+    const startedAt = new Date().toISOString();
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: f.root, encoding: "utf8", env, timeout: 30000 });
+    assert.ifError(result.error);
+    const evidence = process.env.LAND_BATCH_EVIDENCE;
+    if (evidence) {
+      const directory = join(evidence, scenario, `${++index}-${args[0]}`);
+      mkdirSync(directory, { recursive: true });
+      const command = { argv: [process.execPath, cli, ...args], cwd: f.root, startedAt };
+      writeFileSync(join(directory, "command.json"), JSON.stringify(command));
+      writeFileSync(join(directory, "result.json"), JSON.stringify({ ...command, finishedAt: new Date().toISOString(), exitCode: result.status, signal: result.signal }));
+      writeFileSync(join(directory, "stdout.log"), result.stdout);
+      writeFileSync(join(directory, "stderr.log"), result.stderr);
+      if (existsSync(ledger)) writeFileSync(join(directory, "verification.jsonl"), readFileSync(ledger));
+      writeFileSync(join(directory, "refs.json"), JSON.stringify({ base, local: f.git(["rev-parse", "HEAD"]), remote: remoteHead(), worktrees: f.git(["worktree", "list", "--porcelain"]) }, null, 2));
+    }
+    assert.equal(result.signal ?? result.status, expected, result.stdout + result.stderr);
+    return result;
+  };
+  const unchanged = (original: string[]) => {
+    assert.equal(f.git(["rev-parse", "HEAD"]), base);
+    assert.equal(remoteHead(), base);
+    assert.deepEqual(heads(), original);
+    for (const n of [21, 22]) assert.equal(f.git(["status", "--porcelain"], tree(n)), "");
+  };
+  const finished = () => {
+    assert.equal(f.git(["rev-parse", "HEAD"]), remoteHead());
+    assert.notEqual(remoteHead(), base);
+    assert.equal(f.git(["worktree", "list", "--porcelain"]).split("\n\n").length, 1);
+    for (const n of [21, 22]) {
+      assert.equal(f.git(["branch", "--list", `ticket/${n}`]), "");
+      assert.equal(readFileSync(join(f.root, qa(n)), "utf8"), `产物 ${n}`);
+      assert.equal(readFileSync(join(f.root, `.codex-runs/gh-${n}.md`), "utf8"), `记录 ${n}`);
+    }
+  };
+  return { ...f, tree, run, unchanged, finished, heads, checks, ledger, env };
+};
+
+for (const pass of [true, false]) {
+  test(`批量产物：验证${pass ? "通过" : "失败"}的证据和未声明可丢弃的文件不丢`, () => {
+    const f = batchFixture(`artifacts-${pass}`);
+    try {
+      const qa = `${f.config.acceptanceRoot}/spec-17/22`;
+      const helper = readFileSync(join(f.root, "verify.cjs"), "utf8");
+      f.commit("verify.cjs", `${helper}\nfs.mkdirSync('${qa}',{recursive:true});\nfor(const name of ['verified.tmp','result.txt']) fs.writeFileSync('${qa}/'+name,'验证现场');\nfs.writeFileSync('out/trace','诊断');fs.writeFileSync('out/cache.tmp','缓存');\nprocess.exitCode=${pass ? 0 : 1};`, f.tree(22));
+      f.commit("docs/agents/run-spec.json", JSON.stringify({ ...JSON.parse(readFileSync(f.configFile, "utf8")), disposableIgnored: ["**/*.tmp"] }));
+      const result = f.run(["land", "21", "22"], pass ? 0 : 1);
+      const kept = `${f.root}.worktrees/.kept/21`;
+      const recovered = pass ? f.root : kept;
+      assert.equal(readFileSync(join(recovered, qa, "verified.tmp"), "utf8"), "验证现场");
+      assert.equal(readFileSync(join(kept, qa, "result.txt"), "utf8"), "验证现场");
+      assert.equal(readFileSync(join(kept, "out/trace"), "utf8"), "诊断");
+      assert.ok(!existsSync(join(kept, "out/cache.tmp")) && !existsSync(join(kept, "out/steps.jsonl")));
+      if (pass) assert.equal(readFileSync(join(f.root, qa, "result.txt"), "utf8"), "产物 22");
+      else assert.ok(!existsSync(join(f.root, qa)) && result.stderr.includes(join(kept, f.config.acceptanceRoot, "spec-17")));
+      assert.equal(readFileSync(join(f.root, "out/reference/token"), "utf8"), "共享资料");
+    } finally { f.cleanup(); }
+  });
+}
+
+for (const batch of [true, false]) {
+  test(`忽略文件：${batch ? "批量" : "单张"}快进前点名冲突，移开后不重复验证`, () => {
+    const f = batchFixture(`ignored-${batch}`);
+    try {
+      const args = batch ? ["land", "21", "22"] : ["land", "21"];
+      const file = "out/.env.local";
+      writeFileSync(join(f.root, file), "只在本机");
+      writeFileSync(join(f.worktree, file), "仓库默认值");
+      f.git(["add", "-f", "--", file], f.worktree);
+      f.git(["commit", "-m", "跟踪默认值"], f.worktree);
+      const base = f.git(["rev-parse", "HEAD"]);
+      const first = f.run(args, 1);
+      assert.ok(first.stderr.includes(file), first.stderr);
+      assert.equal(readFileSync(join(f.root, file), "utf8"), "只在本机");
+      assert.equal(f.git(["rev-parse", "HEAD"]), base);
+      assert.equal(f.git(["--git-dir", f.remote, "rev-parse", f.integration]), base);
+      rmSync(join(f.root, file));
+      f.run(args);
+      assert.equal(readFileSync(join(f.root, file), "utf8"), "仓库默认值");
+      assert.equal(f.checks().length, 1);
+    } finally { f.cleanup(); }
+  });
+}
+
+for (const directoryFirst of [true, false]) {
+  test(`忽略文件：文件与目录换型时点名本机条目（${directoryFirst}）`, () => {
+    const f = batchFixture(`ignored-prefix-${directoryFirst}`);
+    try {
+      const file = "out/local [1]";
+      const local = directoryFirst ? `${file}/secret` : file;
+      const candidate = directoryFirst ? file : `${file}/new`;
+      for (const [base, path] of [[f.root, local], [f.worktree, candidate]]) {
+        mkdirSync(join(base, path, ".."), {recursive: true});
+        writeFileSync(join(base, path), path);
+      }
+      f.git(["add", "-f", "--", candidate], f.worktree);
+      f.git(["commit", "-m", "跟踪候选文件"], f.worktree);
+      const head = f.git(["rev-parse", "HEAD"]);
+      const failed = f.run(["land", "21", "22"], 1);
+      assert.ok(failed.stderr.includes(local), failed.stderr);
+      assert.equal(f.git(["--git-dir", f.remote, "rev-parse", f.integration]), head);
+      assert.equal(readFileSync(join(f.root, local), "utf8"), local);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("发布续做：不检查也不清理已收尾工单的返工现场", () => {
+  const f = batchFixture("partial-rework");
+  try {
+    const args = ["land", "21", "22"];
+    const blocker = join(f.root, f.config.acceptanceRoot, "spec-17/22");
+    mkdirSync(join(blocker, ".."), { recursive: true });
+    writeFileSync(blocker, "阻止第二张收尾");
+    f.run(args, 2);
+    assert.ok(!existsSync(f.tree(21)) && existsSync(f.tree(22)));
+    rmSync(blocker);
+    f.git(["worktree", "add", "-b", "ticket/21", f.tree(21), f.integration]);
+    f.commit("rework.txt", "新提交", f.tree(21));
+    writeFileSync(join(f.tree(21), "rework.txt"), "未提交");
+    const head = f.git(["rev-parse", "ticket/21"]);
+    f.run([...args, "--dry-run"]);
+    f.run(args);
+    assert.equal(f.git(["rev-parse", "ticket/21"]), head);
+    assert.equal(readFileSync(join(f.tree(21), "rework.txt"), "utf8"), "未提交");
+    assert.equal(readFileSync(join(blocker, "result.txt"), "utf8"), "产物 22");
+    assert.ok(!existsSync(f.tree(22)));
+    assert.equal(f.checks().length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("发布续做：整批已收尾后，只有部分成员返工不能报作新批次成功", () => {
+  const f = batchFixture("finished-rework");
+  try {
+    const args = ["land", "21", "22"];
+    f.run(args);
+    const published = f.git(["rev-parse", "HEAD"]);
+    for (const n of [21, 22]) {
+      f.git(["worktree", "add", "-b", `ticket/${n}`, f.tree(n), f.integration]);
+      f.commit(`follow-${n}.txt`, "返工", f.tree(n));
+      if (n === 21) {
+        f.run(args, 1);
+        assert.equal(f.git(["rev-parse", "HEAD"]), published);
+        assert.equal(f.checks().length, 1);
+      }
+    }
+    f.run(args);
+    assert.equal(f.checks().length, 2);
+    for (const n of [21, 22]) assert.equal(readFileSync(join(f.root, `follow-${n}.txt`), "utf8"), "返工");
+  } finally { f.cleanup(); }
+});
+
+test("批量残留：cleanup 按日志的 spec 归属清理，跳过冲突和脏工作区", () => {
+  const f = batchFixture("abandoned");
+  try {
+    f.commit("shared.txt", "第一张", f.tree(21));
+    f.commit("shared.txt", "第二张", f.tree(22));
+    f.run(["land", "21", "22"], 1);
+    const dir = join(f.root, ".git/run-spec-land");
+    const journal = join(dir, readdirSync(dir)[0]);
+    const pin = f.git(["for-each-ref", "--format=%(refname)", "refs/run-spec-land/"]);
+    const stage = f.git(["worktree", "list", "--porcelain"]).split("\n").find((s) => s.startsWith("worktree ") && s.includes("/.land-"))!.slice(9);
+    const otherKey = "9".repeat(64);
+    const otherJournal = join(dir, `batch-${otherKey}.json`);
+    const otherRef = `refs/run-spec-land/${otherKey}`;
+    const otherStage = `${f.root}.worktrees/.land-${otherKey.slice(0,16)}`;
+    writeFileSync(otherJournal, JSON.stringify({ ...JSON.parse(readFileSync(journal,"utf8")), integration: "spec/170-other" }));
+    f.git(["worktree", "add", "--detach", otherStage, "HEAD"]);
+    f.git(["update-ref", otherRef, "HEAD"]);
+    const args = ["cleanup", "17", "--no-scorecard"];
+    for (const dirty of [false, true]) {
+      if (dirty) {
+        f.git(["rebase", "--abort"], stage);
+        writeFileSync(join(stage, "dirty"), "未提交");
+      }
+      const blocked = f.run([...args, "--dry-run"], 1);
+      assert.ok(blocked.stdout.includes(stage) && blocked.stdout.includes("跳过"));
+      f.run(args, 1);
+      assert.ok(existsSync(journal) && existsSync(stage));
+      assert.ok(f.git(["for-each-ref", "--format=%(refname)", pin]));
+    }
+    rmSync(join(stage, "dirty"));
+    const preview = f.run([...args, "--dry-run"]);
+    for (const path of [stage, pin, journal]) assert.ok(preview.stdout.includes(path), path);
+    assert.ok(existsSync(journal) && existsSync(stage));
+    f.run(args);
+    assert.ok(!existsSync(stage) && !existsSync(journal));
+    assert.equal(f.git(["for-each-ref", "--format=%(refname)", "refs/run-spec-land/"]), otherRef);
+    assert.ok(existsSync(otherJournal) && existsSync(otherStage));
+  } finally { f.cleanup(); }
+});
+
+test("批量台账：公共 target 字段说明列出有序 numbers", () => {
+  const f = fixture();
+  try {
+    const result = f.run(["--help"]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /target：[^\n]*tickets[^\n]*numbers/);
+  } finally { f.cleanup(); }
+});
+
+for (const layer of ["static", "full"]) {
+  test(`批量 land：逆序变基后验证一次（${layer}），独立复制收尾，评分表不倍增`, () => {
+    const f = batchFixture(`success-${layer}`, layer === "static" ? "note.txt" : "result.cjs");
+    try {
+      const original = f.heads();
+      f.run(["land", "22", "21", "--dry-run"]);
+      f.unchanged(original);
+      assert.ok(!existsSync(f.ledger));
+      f.run(["land", "22", "21"]);
+      f.finished();
+      assert.equal(f.git(["log", "-1", "--format=", "--name-only"]), "ticket.txt");
+      assert.deepEqual(f.checks(), [{ layer, paths: ["ticket.txt", layer === "static" ? "note.txt" : "result.cjs"] }]);
+      const row = JSON.parse(readFileSync(f.ledger, "utf8"));
+      assert.deepEqual(row.target, { kind: "tickets", numbers: [22, 21] });
+      const score = JSON.parse(f.run(["scorecard", "17"]).stdout);
+      assert.equal(score.merges.value.landCount, 1);
+      assert.deepEqual(score.merges.value.batches, [{ invocationId: row.invocationId, tickets: [22, 21], exitCode: 0 }]);
+      assert.equal(score.verification.value.runs.length, 1);
+      assert.deepEqual(score.verification.value.runs[0].target, row.target);
+      assert.equal(score.verification.value.fullCount, Number(layer === "full"));
+      assert.equal(score.verification.value.fullMinutes, layer === "static" ? 0 : (Date.parse(row.verification.finishedAt) - Date.parse(row.verification.startedAt)) / 60000);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("批量 land：中间工单冲突，在独立工作区暂存后重跑", () => {
+  const f = batchFixture("conflict");
+  try {
+    f.commit("shared.txt", "from 21", f.tree(21));
+    f.commit("shared.txt", "from 22", f.tree(22));
+    f.git(["worktree", "add", "-b", "ticket/23", f.tree(23), f.integration]);
+    f.commit("last.txt", "第三张", f.tree(23));
+    const original = f.heads();
+    const args = ["land", "21", "22", "23"];
+    const first = f.run(args, 1);
+    assert.match(first.stderr, /工单 #22.*git add.*land 21 22 23/);
+    const stage = f.git(["worktree", "list", "--porcelain"]).split("\n").find((s) => s.startsWith("worktree ") && s.includes("/.land-"))!.slice(9);
+    assert.equal(f.git(["diff", "--name-only", "--diff-filter=U"], stage), "shared.txt");
+    f.unchanged(original);
+    assert.ok(!existsSync(f.env.COUNTER));
+    writeFileSync(join(stage, "shared.txt"), "resolved");
+    f.git(["add", "shared.txt"], stage);
+    f.run(args);
+    f.finished();
+    assert.equal(readFileSync(join(f.root, "shared.txt"), "utf8"), "resolved");
+    assert.equal(readFileSync(join(f.root, "last.txt"), "utf8"), "第三张");
+    assert.equal(f.checks().length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("批量 land：验证失败不等继承输出的后台服务，保留日志和原分支", () => {
+  const f = batchFixture("background");
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    f.commit("result.cjs", `const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], {detached:true, stdio:'inherit'});
+service.unref();
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+module.exports = 41;`, f.tree(22));
+    const original = f.heads();
+    const result = spawnSync(process.execPath, [cli, "land", "21", "22"], {
+      cwd: f.root, env: f.env, timeout: 8000, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /result.cjs: 应返回 42/);
+    const { verification } = JSON.parse(readFileSync(f.ledger, "utf8"));
+    assert.equal(verification.exitCode, 1);
+    assert.match(readFileSync(verification.logPath, "utf8"), /result.cjs: 应返回 42/);
+    process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+    f.unchanged(original);
+  } finally {
+    if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+    f.cleanup();
+  }
+});
+
+test("批量 land：候选提交把只读资料的父目录换成软链接，不向工作区外接线", { skip: process.platform === "win32" }, () => {
+  const f = batchFixture("linked-parent");
+  try {
+    const outside = join(f.temporary, "outside");
+    const tree = f.tree(22);
+    mkdirSync(outside);
+    rmSync(join(tree, "out"), { recursive: true });
+    symlinkSync(outside, join(tree, "out"), "dir");
+    f.git(["add", "-f", "out"], tree);
+    f.git(["commit", "-m", "替换资料父目录"], tree);
+    const original = f.heads();
+    const result = f.run(["land", "21", "22"], 1);
+    assert.match(result.stderr, /软链接父目录不能是链接/);
+    assert.deepEqual(readdirSync(outside), []);
+    f.unchanged(original);
+  } finally { f.cleanup(); }
+});
+
+for (const phase of ["install", "verify"]) {
+  test(`批量 land：${phase} 改写受版本管理的文件，整批停止且不推送`, () => {
+    const f = batchFixture(`dirty-${phase}`);
+    try {
+      const script = `${phase}.cjs`;
+      f.commit(script, readFileSync(join(f.root, script), "utf8") + `\nfs.appendFileSync('ticket.txt', '改写');`, f.tree(22));
+      const original = f.heads();
+      const result = f.run(["land", "21", "22"], 1);
+      assert.equal(existsSync(f.env.COUNTER), phase === "verify");
+      assert.match(result.stderr, phase === "install" ? /批量工作区不再是干净的候选提交/ : /验证后 worktree 不干净/);
+      f.unchanged(original);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("批量 land：验证失败后原分支可分别合并", () => {
+  const f = batchFixture("split");
+  try {
+    f.commit("result.cjs", "module.exports = 41", f.tree(22));
+    const original = f.heads();
+    const failed = f.run(["land", "22", "21"], 1);
+    assert.match(failed.stderr, /result.cjs: 应返回 42/);
+    assert.match(failed.stderr, /verify 22.*verify 21.*land 22.*land 21/);
+    f.unchanged(original);
+    f.run(["land", "21"]);
+    assert.ok(!existsSync(join(f.root, "result.cjs")));
+    f.run(["land", "22"], 1);
+    f.commit("result.cjs", "module.exports = 42", f.tree(22));
+    f.run(["land", "22"]);
+    f.finished();
+  } finally { f.cleanup(); }
+});
+
+for (const changed of [false, true]) {
+  test(`批量 land：拒推不移动集成分支，续做按提交是否改变决定复验（${changed}）`, () => {
+    const f = batchFixture(`retry-${changed}`);
+    try {
+      const original = f.heads();
+      const hook = join(f.remote, "hooks/pre-receive");
+      writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const args = ["land", "21", "22"];
+      f.run(args, 2);
+      assert.equal(JSON.parse(readFileSync(f.ledger, "utf8")).stopReason.step, "push");
+      f.unchanged(original);
+      rmSync(hook);
+      if (changed) f.commit("late.txt", "重新交付", f.tree(21));
+      f.run(args);
+      f.finished();
+      assert.equal(f.checks().length, changed ? 2 : 1);
+      assert.equal(existsSync(join(f.root, "late.txt")), changed);
+      const rows = readFileSync(f.ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.equal(rows.length, 2);
+      assert.equal(Boolean(rows[1].verification), changed);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("批量 land：验证中收到 SIGTERM，原分支不变，重跑同一命令", { skip: process.platform === "win32" }, () => {
+  const f = batchFixture("interrupt");
+  try {
+    const args = ["land", "21", "22"];
+    const original = f.heads();
+    writeFileSync(`${f.env.COUNTER}.interrupt`, "中断一次");
+    f.run(args, "SIGTERM");
+    f.unchanged(original);
+    f.run(args);
+    f.finished();
+    assert.equal(f.checks().length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("批量 land：推送前收到 SIGTERM，中止推送并复用已验证提交", { skip: process.platform === "win32" }, () => {
+  const f = batchFixture("interrupt-push");
+  try {
+    const args = ["land", "21", "22"];
+    const original = f.heads();
+    const hook = join(f.root, ".git/hooks/pre-push");
+    writeFileSync(hook, `#!${process.execPath}\nconst {execFileSync} = require('node:child_process');\nconst land = Number(execFileSync('ps',['-o','ppid=','-p',String(process.ppid)], {encoding:'utf8'}).trim());\nif (!execFileSync('ps',['-o','args=','-p',String(land)], {encoding:'utf8'}).trim().endsWith(${JSON.stringify(`${cli} land 21 22`)})) process.exit(1);\nconsole.error('向本次 land 发送 SIGTERM');\nprocess.kill(land,'SIGTERM');\nsetTimeout(()=>{},2000);\n`, { mode: 0o755 });
+    assert.match(f.run(args, 2).stderr, /向本次 land 发送 SIGTERM/);
+    f.unchanged(original);
+    rmSync(hook);
+    f.run(args);
+    f.finished();
+    assert.equal(f.checks().length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("批量 land：第二张复制失败后接着收尾，不重复验证或删除", () => {
+  const f = batchFixture("cleanup");
+  try {
+    const args = ["land", "21", "22"];
+    const blocked = join(f.root, ".codex-runs/gh-22.md");
+    mkdirSync(blocked);
+    f.run(args, 2);
+    assert.ok(!existsSync(f.tree(21)) && existsSync(f.tree(22)));
+    assert.equal(JSON.parse(readFileSync(f.ledger, "utf8")).stopReason.step, "copy");
+    rmSync(blocked, { recursive: true });
+    f.run(args);
+    f.finished();
+    f.run(args);
+    assert.equal(f.checks().length, 1);
+  } finally { f.cleanup(); }
 });

@@ -52,7 +52,6 @@ const fixture = () => {
   const skill = (name: string, base = ".claude/skills") =>
     write(`${base}/${name}/SKILL.md`, `---\nname: ${name}\n---\n`);
   skill("run-spec");
-  skill("codex-dispatch");
   skill("triage", ".agents/skills");
   const config = {
     verificationCommand: ["pnpm", "verify"],
@@ -60,9 +59,7 @@ const fixture = () => {
     symlinkDirectories: ["references", ".agents"],
     acceptanceRoot: "out/qa",
     codexSandbox: "danger-full-access",
-    dispatchScript: ".claude/skills/codex-dispatch/codex-task.mjs",
   };
-  write(config.dispatchScript, "process.exitCode = 99;\n");
   write("docs/agents/run-spec.json", JSON.stringify(config));
   for (const path of ["issue-tracker", "domain", "triage-labels"])
     write(`docs/agents/${path}.md`, `# ${path}\n`);
@@ -262,6 +259,7 @@ test("seat doctor reports default, user pi profiles, repository overrides and re
     assert.match(defaultResult.stdout, /用户席位配置：.*文件不存在/);
     assert.match(defaultResult.stdout, /engineering.default：框架：codex/);
     assert.doesNotMatch(defaultResult.stdout, /提示：权限映射损失：.*codex\//);
+    assert.match(defaultResult.stdout, /提示：权限映射损失：.*claude\/read-only.*无法读 GitHub/);
     capture("doctor-default.log", defaultResult);
     mkdirSync(userDirectory, { recursive: true });
     writeFileSync(join(f.bin, "pi"), `#!${process.execPath}\nconsole.log("pi fixture");\n`, { mode: 0o755 });
@@ -278,7 +276,7 @@ test("seat doctor reports default, user pi profiles, repository overrides and re
     assert.match(userResult.stdout, /engineering.前端：框架：pi；模型：zai-coding-cn\/glm-5.3-flash/);
     assert.match(userResult.stdout, /来源：框架=用户、模型=用户、强度=用户/);
     assert.match(userResult.stdout, /review.default\[1\].*框架：pi；模型：review-two/);
-    assert.match(userResult.stdout, /这些席位没有『后端』档，回落 default：engineering、review、spec-review、research、watch/);
+    assert.match(userResult.stdout, /这些席位没有『后端』档，回落 default：engineering、review、spec-review、research/);
     if (userResult.stdout.includes("提示：适配器未接入："))
       assert.match(userResult.stdout, /提示：适配器未接入：pi（席位：engineering、review）；当前不可用.*无法确认强制只读/);
     else assert.match(userResult.stdout, /提示：权限映射损失：.*pi\/read-only（席位：review）/);
@@ -299,13 +297,43 @@ test("seat doctor reports default, user pi profiles, repository overrides and re
   } finally { f.cleanup(); }
 });
 
+test("doctor 指出用户和仓库中已移除的席位及删除位置，其他子命令忽略该项", () => {
+  const f = fixture();
+  try {
+    const userDirectory = join(f.temporary, "xdg/agent-workflow");
+    const userFile = join(userDirectory, "seats.json");
+    mkdirSync(userDirectory, { recursive: true });
+    f.write("docs/roles/engineering.md", "# 角色：工程负责人\n");
+    for (const source of ["user", "repository"]) {
+      const seats = { watch: { default: { agent: "retired-framework", permission: "retired-permission" } } };
+      writeFileSync(userFile, JSON.stringify(source === "user" ? { seats } : {}));
+      f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, ...(source === "repository" ? { seats } : {}) }));
+      const result = f.run();
+      const file = source === "user" ? userFile : join(f.root, "docs/agents/run-spec.json");
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.ok(result.stderr.includes(`已移除配置 ${file} 的 seats.watch`), result.stderr);
+      assert.ok(result.stderr.includes(`修法：删除 ${file} 中的 seats.watch 配置。`), result.stderr);
+      assert.match(result.stdout, /自检结束：1 项不通过/);
+      assert.doesNotMatch(result.stdout, /watch\.default|retired-framework/);
+      for (const args of [["slots"], ["run", "读取 README.md", "--seat", "research", "--dry-run"]]) {
+        const other = f.run(args);
+        assert.equal(other.status, 0, other.stdout + other.stderr);
+      }
+      if (process.env.RUN_SPEC_TEST_EVIDENCE) {
+        mkdirSync(process.env.RUN_SPEC_TEST_EVIDENCE, { recursive: true });
+        writeFileSync(join(process.env.RUN_SPEC_TEST_EVIDENCE, `doctor-removed-seat-${source}.log`), result.stdout + result.stderr + `\n退出码：${result.status}\n`);
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
 test("seat configuration rejects malformed user and repository fields with exit 2", () => {
   const f = fixture();
   try {
     const userDirectory = join(f.temporary, "xdg/agent-workflow");
     mkdirSync(userDirectory, { recursive: true });
     const userFile = join(userDirectory, "seats.json");
-    for (const value of ["{", "[]", "null", JSON.stringify({ seats: { unknown: {} } }), JSON.stringify({ seats: { engineering: { default: [] } } }), JSON.stringify({ seats: { review: { default: [] } } }), JSON.stringify({ seats: { watch: { default: { permission: "danger-full-access" } } } }), JSON.stringify({ seats: { engineering: { default: { agent: "other" } } } }), JSON.stringify({ agents: { pi: { path: "relative" } } }), JSON.stringify({ agents: { pi: { concurrency: 0 } } }), JSON.stringify({ workTypes: { 前端: "HTML" } })]) {
+    for (const value of ["{", "[]", "null", JSON.stringify({ seats: { unknown: {} } }), JSON.stringify({ seats: { engineering: { default: [] } } }), JSON.stringify({ seats: { review: { default: [] } } }), JSON.stringify({ seats: { research: { default: { permission: "danger-full-access" } } } }), JSON.stringify({ seats: { engineering: { default: { agent: "other" } } } }), JSON.stringify({ agents: { pi: { path: "relative" } } }), JSON.stringify({ agents: { pi: { concurrency: 0 } } }), JSON.stringify({ workTypes: { 前端: "HTML" } })]) {
       writeFileSync(userFile, value);
       const result = f.run();
       assert.equal(result.status, 2, value + result.stdout + result.stderr);
@@ -332,15 +360,14 @@ test("seat doctor compacts the ticket 25 configuration into one row per configur
     const result = f.run();
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const section = result.stdout.slice(result.stdout.indexOf("用户席位配置："), result.stdout.indexOf("通过：Codex CLI 可用"));
-    assert.deepEqual(section.split("\n").filter(line => /^(engineering|review|spec-review|research|watch)\./.test(line)), [
+    assert.deepEqual(section.split("\n").filter(line => /^(engineering|review|spec-review|research)\./.test(line)), [
       "engineering.default：框架：codex；模型：框架默认；强度：框架默认；权限：full；来源：框架=用户、权限=仓库",
       "engineering.前端：框架：pi；模型：zai-coding-cn/glm-5.3-flash；强度：框架默认；权限：workspace-write；来源：框架=用户、模型=用户",
       "review.default：框架：codex；模型：框架默认；强度：框架默认；权限：read-only",
       "spec-review.default：框架：claude；模型：框架默认；强度：框架默认；权限：read-only",
       "research.default：框架：codex；模型：框架默认；强度：框架默认；权限：read-only",
-      "watch.default：框架：claude；模型：haiku；强度：框架默认；权限：read-only",
     ]);
-    assert.match(section, /提示：这些席位没有『前端』档，回落 default：review、spec-review、research、watch/);
+    assert.match(section, /提示：这些席位没有『前端』档，回落 default：review、spec-review、research/);
     assert.equal(section.split("\n").filter(line => line.startsWith("框架配置 ")).length, 3);
     assert.equal(section.split("\n").filter(line => line.startsWith("提示：权限映射损失：")).length, 1);
     assert.ok(section.split("\n").filter(line => line.startsWith("提示：适配器未接入：")).length <= 1);
@@ -391,7 +418,7 @@ test("seat review lists replace lower lists, typed lists fall back and null rest
     assert.equal(user.status, 0, user.stdout + user.stderr);
     assert.match(user.stdout, /review.default\[1\].*模型：two/);
     assert.match(user.stdout, /review.前端：.*模型：frontend；强度：框架默认/);
-    assert.match(user.stdout, /这些席位没有『后端』档，回落 default：engineering、review、spec-review、research、watch/);
+    assert.match(user.stdout, /这些席位没有『后端』档，回落 default：engineering、review、spec-review、research/);
     assert.doesNotMatch(user.stdout, /review.后端\[1\]/);
     assert.match(user.stdout, /engineering.default：.*模型：框架默认；强度：框架默认/);
     f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, workTypes: { 前端: "HTML" }, seats: { review: { default: [{}], 前端: [{ model: "repository-type" }] } } }));
@@ -422,9 +449,10 @@ test("seat doctor probes configured Codex and Claude paths and ignores unused fr
     assert.match(configured.stdout, /Codex CLI 可用；codex custom fixture/);
     assert.match(configured.stdout, /claude CLI 可用；claude custom fixture/);
     assert.match(configured.stdout, /用户 .*seats.json.agents.codex.path/);
-    writeFileSync(join(userDirectory, "seats.json"), JSON.stringify({ seats: { "spec-review": { default: { agent: "codex" } }, watch: { default: { agent: "codex", model: null } } }, agents: { codex: { path: codexPath } } }));
+    writeFileSync(join(userDirectory, "seats.json"), JSON.stringify({ seats: { "spec-review": { default: { agent: "codex" } } }, agents: { codex: { path: codexPath } } }));
     const unused = f.run(["doctor"], { isolatedPath: true });
-    assert.equal(unused.status, 0, unused.stdout + unused.stderr);
+    assert.equal(unused.status, 1, unused.stdout + unused.stderr);
+    assert.match(unused.stderr, /受限席位 spec-review.default；codex 不支持受限调用/);
     assert.doesNotMatch(unused.stdout + unused.stderr, /claude CLI 可用/);
   } finally { f.cleanup(); }
 });
@@ -650,7 +678,7 @@ test("doctor passes with tracked source skills, paginated labels and directory-o
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /自检结束：全部通过/);
     assert.match(result.stdout, /技能隔离 codex；适配器 isolationArgs/);
-    assert.match(result.stdout, /review-spec、watch 通过工具裁剪隔离/);
+    assert.match(result.stdout, /review-spec 通过工具裁剪隔离/);
     assert.match(result.stdout, /同名软链接实测通过/);
     assert.match(result.stdout, /通过：claude CLI 可用；2\.1\.0/);
     assert.match(
@@ -925,12 +953,12 @@ test("doctor reports each absent label and each incorrect merge setting", () => 
   }
 });
 
-test("doctor reports absent configuration, every missing field, invalid JSON and missing dispatcher", () => {
+test("doctor reports absent configuration, every missing field and invalid JSON", () => {
   const f = fixture();
   try {
     rmSync(join(f.root, "docs/agents/run-spec.json"));
     fails(f.run(), "执行配置完整", /必填项/);
-    for (const key of Object.keys(f.config).filter(key => !["dispatchScript", "codexSandbox"].includes(key))) {
+    for (const key of Object.keys(f.config).filter(key => key !== "codexSandbox")) {
       const config: Record<string, unknown> = { ...f.config };
       delete config[key];
       f.write("docs/agents/run-spec.json", JSON.stringify(config));
@@ -945,10 +973,6 @@ test("doctor reports absent configuration, every missing field, invalid JSON and
       JSON.stringify({ ...f.config, verificationCommand: "pnpm verify" }),
     );
     fails(f.run(), "执行配置完整", /非空的程序和参数数组/);
-    f.write("docs/agents/run-spec.json", JSON.stringify(f.config));
-    rmSync(join(f.root, f.config.dispatchScript));
-    assert.equal(f.run().status, 0);
-    assert.match(f.run().stdout, /已忽略 dispatchScript，可以删除/);
   } finally {
     f.cleanup();
   }
@@ -1017,27 +1041,6 @@ process.stdout.write(r.stdout || "");process.stderr.write(r.stderr || "");proces
   }
 });
 
-test("doctor reads configuration in ticket checkout and third-party dispatcher in main worktree", () => {
-  const f = fixture();
-  try {
-    f.git(["rm", "--cached", "-r", ".claude/skills/codex-dispatch"]);
-    f.write(
-      ".gitignore",
-      "references\n.agents\nout\n.codex-runs\n.claude/skills/codex-dispatch\n",
-    );
-    f.git(["add", ".gitignore"]);
-    f.git(["commit", "-m", "ignore third party"]);
-    const worktree = join(f.temporary, "ticket");
-    f.git(["worktree", "add", "-b", "ticket/42", worktree]);
-    assert.ok(!existsSync(join(worktree, f.config.dispatchScript)));
-    const result = f.run(["doctor"], { cwd: worktree });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /已忽略 dispatchScript，可以删除/);
-  } finally {
-    f.cleanup();
-  }
-});
-
 test("doctor help lists all checks and incorrect arguments exit 2 without invoking gh", () => {
   const f = fixture();
   try {
@@ -1060,7 +1063,6 @@ test("doctor help lists all checks and incorrect arguments exit 2 without invoki
       "codexConcurrency",
       "prCheckCommand",
       "各席位使用的框架 CLI",
-      "dispatchScript",
       ".codex-runs",
       "末尾斜杠",
       ".env",
@@ -1330,6 +1332,89 @@ test("doctor finds configured Codex Node and npm wrapper entries without Codex o
   } finally {
     f.cleanup();
   }
+});
+
+for (const seat of ["spec-review"]) for (const agent of ["codex", "agy"]) test(`doctor 拒绝 ${seat} 使用无受限调用的 ${agent}`, () => {
+  const f = fixture();
+  try {
+    f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, seats: { [seat]: { default: { agent, model: null } } } }));
+    if (agent === "agy") writeFileSync(join(f.bin, "agy"), `#!${process.execPath}\nconst args=process.argv.slice(2);if(args.includes('--version'))console.log('1.5.9');else { const name=args.at(-1).slice(1);console.log(JSON.stringify({status:'SUCCESS',duration_seconds:0,usage:{total_tokens:0},command:{name,data:name==='model'?{id:'gemini-4-carbon-high'}:{adjustable:true,current:'high',available:['high']}}})); }`, { mode: 0o755 });
+    const result = f.run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, new RegExp(`受限席位 ${seat}.default；${agent} 不支持受限调用；当前支持：claude、pi`));
+  } finally { f.cleanup(); }
+});
+
+test("doctor 的 agy 零配额查询覆盖每组模型强度、错误和来源", () => {
+  const f = fixture();
+  try {
+    const fake = join(f.temporary, "custom agy.cjs");
+    const calls = join(f.temporary, "agy-calls.jsonl");
+    writeFileSync(fake, `
+const fs=require('node:fs');const args=process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');
+if(args.includes('--version')){console.log('1.5.9');return;}
+const name=args.at(-1).slice(1), model=args[args.indexOf('--model')+1], effort=args[args.indexOf('--effort')+1];
+const bad=model==='invalid' || effort==='extreme';
+if(bad)process.exitCode=1;
+const id=model==='gemini-4-carbon'?'gemini-4-carbon-medium':model;
+console.log(JSON.stringify({status:bad?'ERROR':'SUCCESS',error:bad?'invalid selection':undefined,duration_seconds:0,usage:{total_tokens:process.env.AGY_PAID==='1'?1:0},command:{name,data:name==='model'?{id,effort:'high'}:{adjustable:true,current:effort,available:['low','medium','high']}}}));
+`);
+    const user = join(f.temporary, "xdg/agent-workflow"); mkdirSync(user, { recursive: true });
+    writeFileSync(join(user, "seats.json"), JSON.stringify({ agents: { agy: { path: fake, concurrency: 3 } } }));
+    const configure = (model = "gemini-4-carbon-high", effort = "high") => f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, seats: { research: { default: { agent: "agy", model, effort } }, review: { default: [{ agent: "agy", model: "another-high", effort: "high" }] } } }));
+    configure();
+    const result = f.run();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /agy 模型与强度 gemini-4-carbon-high\/high；模型：gemini-4-carbon-high；强度：high/);
+    assert.match(result.stdout, /框架配置 agy：并发：3；路径：.*custom agy.cjs；来源：并发=用户、路径=用户/);
+    const probes = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(args => args.includes("-p"));
+    assert.equal(probes.length, 4);
+    for (const args of probes) { assert.deepEqual(args.slice(-4, -2), ["--output-format", "json"]); assert.ok(["/model", "/effort"].includes(args.at(-1))); }
+    const env = f.run(["doctor"], { env: { RUN_SPEC_AGY_CONCURRENCY: "5" } });
+    assert.equal(env.status, 0, env.stderr);
+    assert.match(env.stdout, /框架配置 agy：并发：5；路径：.*；来源：并发=环境、路径=用户/);
+    configure("invalid"); assert.equal(f.run().status, 1);
+    configure("gemini-4-carbon"); const bare = f.run(); assert.equal(bare.status, 1); assert.match(bare.stderr, /不能使用裸前缀/);
+    configure("gemini-4-carbon-high", "extreme"); assert.equal(f.run().status, 1);
+    configure(); assert.equal(f.run(["doctor"], { env: { AGY_PAID: "1" } }).status, 1);
+  } finally { f.cleanup(); }
+});
+
+test("doctor 仅在工作类型缺少试跑时提示仓库词表的写法", () => {
+  const f = fixture();
+  try {
+    const hint = /提示：.*docs\/agents\/run-spec\.json.*workTypes.*"试跑"\s*:\s*"[^"]+"/;
+    const missing = f.run();
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.match(missing.stdout, hint);
+    f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, workTypes: { 试跑: "真实入口" } }));
+    const configured = f.run();
+    assert.equal(configured.status, 0, configured.stderr);
+    assert.doesNotMatch(configured.stdout, hint);
+  } finally { f.cleanup(); }
+});
+
+test("doctor 仅提示缺个人配置和 agy 文件超 24000 字节，边界按字节检查", () => {
+  const f = fixture();
+  try {
+    const fake = join(f.bin, "agy");
+    writeFileSync(fake, `#!${process.execPath}\nconst args=process.argv.slice(2);if(args.includes('--version'))console.log('1.5.9');else {const name=args.at(-1).slice(1);console.log(JSON.stringify({status:'SUCCESS',duration_seconds:0,usage:{total_tokens:0},command:{name,data:name==='model'?{id:'gemini-4-carbon-high'}:{current:'high',adjustable:true,available:['high']}}}));}`, { mode: 0o755 });
+    f.write("docs/agents/run-spec.json", JSON.stringify({ ...f.config, seats: { research: { default: { agent: "agy" } } } }));
+    f.write("AGENTS.md", agentRules + "a".repeat(24001 - Buffer.byteLength(agentRules)));
+    f.write("GEMINI.md", "中".repeat(8000));
+    f.write(".agents/skills/large/SKILL.md", "中".repeat(8001));
+    f.write(".claude/skills/large/SKILL.md", "a".repeat(24001));
+    const result = f.run();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /提示：可在 .*agent-workflow\/seats.json 创建个人席位配置/);
+    const warnings = result.stdout.split("\n").filter(line => line.startsWith("提示：agy 单文件截断风险"));
+    assert.equal(warnings.length, 3, result.stdout);
+    assert.ok(warnings.some(line => line.includes("AGENTS.md 为 24001 字节")));
+    assert.ok(!warnings.some(line => line.includes("GEMINI.md")));
+    f.write("GEMINI.md", "a".repeat(24001));
+    assert.match(f.run().stdout, /GEMINI.md 为 24001 字节/);
+  } finally { f.cleanup(); }
 });
 
 test("doctor reports the adapter diagnostic when config and PATH have no Codex CLI", () => {

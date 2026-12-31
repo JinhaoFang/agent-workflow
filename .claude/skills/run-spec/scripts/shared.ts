@@ -8,7 +8,7 @@
  * before any command receives them. Empty/root, absolute and parent paths fail
  * with the configured entry index and value; symlink targets are not resolved.
  * Optional codexSandbox selects engineering Codex permissions; otherwise seats
- * must supply engineering permissions. dispatchScript is obsolete and ignored.
+ * must supply engineering permissions.
  * The dispatcher ships with run-spec. Missing/invalid required config exits with 2.
  * Optional codexConcurrency and prCheckCommand use defaults and report sources;
  * RUN_SPEC_CODEX_CONCURRENCY overrides the validated configured concurrency.
@@ -64,6 +64,7 @@ export type Command = {
     values: Values,
     numbers: number[],
     args: string[],
+    passthrough?: string[],
   ) => void | Promise<void>;
 };
 
@@ -215,7 +216,6 @@ export type DispatchConfig = {
   symlinkDirectories: string[];
   acceptanceRoot: string;
   codexSandbox?: string;
-  dispatchScript?: unknown;
   codexConcurrency: number;
   prCheckCommand: string[];
   verificationEnv: Record<string, string>;
@@ -589,7 +589,7 @@ export const runCommands = (
     throw usageError("缺少必需参数或有多余位置参数。", definition.help);
   }
   return definition.textPositionals
-    ? definition.execute(values, [], positionals)
+    ? definition.execute(values, [], positionals, args)
     : definition.execute(values, positionals.map(issueNumber), args);
 };
 

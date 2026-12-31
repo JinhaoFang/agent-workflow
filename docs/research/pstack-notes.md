@@ -1,13 +1,13 @@
 # pstack 对照记录
 
-2026-11-05 对照 pstack（`cursor/plugins` 提交 `df581122`，MIT）与本仓库方法层，决定借鉴什么、怎么借。全量逐项对照和四个框架的实测由 Codex 只读完成（派发记录 `pstack-survey`、`agent-coupling`），这里只留结论和证据要点。观察见 `run-spec-migration.md` 第 115、116 条，执行见 spec #22、#23。
+2026-11-05 对照 pstack（`cursor/plugins` 提交 `df581122`，MIT）与本仓库方法层，决定借鉴什么、怎么借。全量逐项对照和四个框架的实测由 Codex 只读完成（派发记录 `pstack-survey`、`agent-coupling`），这里只留结论和证据要点。观察见 `docs/observations/` 第 115、116 条，执行见 spec #22、#23。
 
 ## 结论：三种处理方式
 
 | 方式 | 判断标准 | 用在哪 |
 |---|---|---|
 | 原样安装，按版本锁定（同 Matt 的技能） | 内容不绑定 Cursor，不和本仓库的授权、流程冲突 | `benchmark-checklist`、`principle-explain-the-number`、`principle-test-behavior-not-implementation` 这类单一主题技能；第一次用到时再装（例如性能 spec、测试分层效果评估） |
-| 借鉴后改成自己的 | 想法有用，但绑定 Cursor 或和 pstack 其他技能、开 PR 流程缠在一起 | 按角色配模型 → 席位配置（spec #22）；`interrogate` 多模型审查 → `review` 席位可填列表；验证技能与 feature map（spec #23）；`refactoring`、`perf-issue`、`hillclimb` 三个 playbook → 等第一个对应 spec（PathJX 瓦片性能）时改成工程席位的做法技能 |
+| 借鉴后改成自己的 | 想法有用，但绑定 Cursor 或和 pstack 其他技能、开 PR 流程缠在一起 | 按角色配模型 → 席位配置（spec #22）；`interrogate` 多模型审查 → `review` 席位可填列表；验证技能与 feature map（spec #23）；`refactoring`、`perf-issue`、`hillclimb` 三个 playbook → 等第一个对应 spec（仓库甲读取性能）时改成工程席位的做法技能 |
 | 不用 | 和已定的决定冲突 | `poteto-mode` 总入口和 23 个 playbook 的路由；`autopilot-*`、`shipping`、`babysit`、`orchestrate` 的全自动开 PR 与合并；`never-block-on-the-human` 的"可逆的先做后报"；"不写 spec"；squash 合并；注释政策（允许正文注释） |
 
 ## 按角色配模型：pstack 怎么做，跨框架哪里不成立

@@ -4,7 +4,7 @@
 
 ## 启动
 
-这些产物都是短命命令或独立 HTML，没有服务、端口、登录页面和构建步骤。需要 Node >= 22.18，脚本直接由 Node 执行。安装需要 git、tar；安装和派发自检还需要 gh >= 2.83、真实 GitHub 读取权限，以及席位配置使用的框架 CLI；汇报需要本机 Chromium。
+除本机进展页（`tickets.ts progress --help`）外，验证对象是短命命令或独立 HTML，没有服务、端口、登录页面和构建步骤。需要 Node >= 22.18，脚本直接由 Node 执行。安装需要 git、tar；安装和派发自检还需要 gh >= 2.83、真实 GitHub 读取权限，以及席位配置使用的框架 CLI；汇报需要本机 Chromium。
 
 先选本次独立的证据目录，`manual` 是可直接使用的名字；重跑时换一个未用过的名字。工单指定验收目录时用工单目录替换该变量，例如 #42 使用 `export WORKFLOW_EVIDENCE_ROOT="$PWD/out/qa/spec-23/42"`。
 
@@ -14,7 +14,7 @@ export WORKFLOW_EVIDENCE_ROOT="$PWD/out/verification/workflow/manual"
 ./docs/verification/workflow/record.mjs --out "$WORKFLOW_EVIDENCE_ROOT/startup/git" -- git status --short --branch
 ```
 
-Node 版本满足要求、git 输出当前目标分支、两条命令退出 0，才算启动完成。没有后台实例；依赖已装好时无需再装。本入口不运行完整验证，开发静态检查用参数数组 `["pnpm", "verify", "--static"]`，完整验证由 `land` 运行。
+Node 版本满足要求、git 输出当前目标分支、两条命令退出 0，才算启动完成。本入口不自动启动后台实例；依赖已装好时无需再装。本入口不运行完整验证，开发静态检查用参数数组 `["pnpm", "verify", "--static"]`，完整验证由 `land` 运行。
 
 ## 自检
 
@@ -42,7 +42,7 @@ Node 版本满足要求、git 输出当前目标分支、两条命令退出 0，
 |---|---|---|
 | [report](features/report.md) | `tickets.ts report-check` | 四项通过，三组截图全部亲自看过 |
 | [install](features/install.md) | 本目录 `install.mjs` → 提交导出 → 本地 `skills add` → 已安装 `doctor` | 三技能、两框架入口的文件集合和 SHA-256 与指定提交一致，doctor 通过 |
-| [dispatch](features/dispatch.md) | `tickets.ts run --seat research --agent … --dry-run` | 三框架预览设置和只读任务正确，未生成派发记录 |
+| [dispatch](features/dispatch.md) | `tickets.ts run --seat research --agent … --dry-run` | 四框架预览设置和只读任务正确，未生成派发记录 |
 
 每次按对应功能页的确切命令执行；子功能共用一次驱动，证据覆盖每个编号。汇报每次启动自己的 Chromium 和临时用户目录；安装每次新建自己的提交导出目录和临时 git 仓库。两者可并行，但证据目录必须不同。派发预览不占模型实例；真实派发会消耗额度，只在工单明确要求时做。
 
@@ -54,7 +54,7 @@ Node 版本满足要求、git 输出当前目标分支、两条命令退出 0，
 
 ## 收拾现场
 
-`report-check` 正常返回或检查失败时，都关闭自己启动的浏览器、删除自己创建的临时用户目录，保留截图。`install.mjs` 成功或失败都会在 `finally` 中删除它创建的临时目录（含提交导出目录、归档和临时仓库），并把路径和删除结果写入 `cleanup.json`。派发预览没有模型进程、会话或记录要清理。
+`report-check` 正常返回或检查失败时，都关闭自己启动的浏览器，等进程退出及子进程管道关闭后删除自己创建的临时用户目录，保留截图。`install.mjs` 成功或失败都会在 `finally` 中删除它创建的临时目录（含提交导出目录、归档和临时仓库），并把路径和删除结果写入 `cleanup.json`。派发预览没有模型进程、会话或记录要清理。
 
 先检查驱动已经返回，安装的 `cleanup.json` 中 `removed`、`repositoryRemoved`、`exportedRemoved` 与 `evidenceRetained` 均为 `true`。若被强制终止，确认本次驱动已停止，再恢复清理。汇报从本次 `report/check/stdout.log` 的「浏览器现场：PID=…，用户目录=…」一行取值，只向这个 PID 发终止信号、只删这个用户目录；进程已退出时跳过信号：
 

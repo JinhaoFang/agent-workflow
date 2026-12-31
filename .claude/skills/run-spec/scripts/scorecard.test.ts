@@ -1,11 +1,13 @@
 /**
  * 评分表 CLI 测试：真实临时 git 仓库和 bare origin、持久化假的 gh，固定台账、
- * 派发/进度与三框架会话记录；完整比较预期 JSON，检查缺数、时段并集、归属、
+ * 派发/进度与四框架会话记录；完整比较预期 JSON，检查缺数、时段并集、归属、
+ * cockpit 三项 Token 与角色矩阵（含多主会话角色独立活跃时段 spans）、工具轮数与旧记录降级、窗后空子代理跳过、
  * Claude 摘要与来源过滤、AskUserQuestion 问答、更新同一评论和 cleanup 删除前拦截。
  * SCORECARD_EVIDENCE 可指定输出
  * 固定输入、预期/实际 JSON、手算过程和测试命令记录的验收目录。
  * TICKET_12_EVIDENCE 保存真实 CLI 的启动故障、失败调用和帮助文字证据。
- * TICKET_17_EVIDENCE 可保存全部 CLI 输出及关联台账，供本轮叶节点和辅助归属验收。
+ * TICKET_17_EVIDENCE、TICKET_57_EVIDENCE 可保存全部 CLI 输出及关联台账，供叶节点和辅助归属验收。
+ * SCORECARD_POST_EVIDENCE 保存超长合成评分表的完整 JSON 和 --post --dry-run 评论预览。
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -96,7 +98,7 @@ const fixture = () => {
     user(45, [{ type: "tool_result", tool_use_id: "question", content: "批准" }]), user(46, "好了"),
     user(47, "后台通知", { origin: { kind: "task-notification" } }),
     assistant(50, 4),
-    user(51, "<task-notification><task-id>notification-child</task-id>subagent_tokens: 99</task-notification>", { isMeta: true }),
+    user(51, "<task-notification>后台通知</task-notification>", { isMeta: true }),
     assistant(2, 0, { isSidechain: true, message: { id: "child", content: [], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 } } }),
   ];
   lines(claude, claudeRows);
@@ -123,12 +125,16 @@ const comments = JSON.parse(fs.readFileSync(file, 'utf8'));
 if (args[0] === 'repo') process.stdout.write(JSON.stringify({nameWithOwner:'fixture/repo'}));
 else if (args[0] === 'pr' && args[1] === 'view') process.stdout.write(JSON.stringify({headRefName:'spec/2-test'}));
 else if (args[0] === 'api' && args[2] === 'GET') {
- if (args[3].endsWith('/sub_issues')) process.stdout.write(JSON.stringify([[{number:5}]]));
+ if (args[3].endsWith('/sub_issues')) {
+  const sub = path.join(home, 'sub-issues.json');
+  process.stdout.write(JSON.stringify([fs.existsSync(sub) ? JSON.parse(fs.readFileSync(sub, 'utf8')) : [{number:5}]]));
+ }
  else if (args[3].endsWith('/parent')) process.stdout.write(JSON.stringify({number:2}));
  else if (args[3].endsWith('/comments')) process.stdout.write(JSON.stringify([comments]));
  else process.exit(91);
 } else if (args[0] === 'api' && ['POST','PATCH'].includes(args[2])) {
  const body = JSON.parse(fs.readFileSync(args[args.indexOf('--input')+1], 'utf8')).body;
+ if (Buffer.byteLength(body) > 262144) { console.error('Body is too long'); process.exit(94); }
  if (args[2] === 'POST') comments.push({id: 101, body});
  else { const comment = comments.find(c => String(c.id) === args[3].split('/').at(-1)); if (!comment) process.exit(92); comment.body = body; }
  fs.writeFileSync(file, JSON.stringify(comments));
@@ -138,9 +144,10 @@ else if (args[0] === 'api' && args[2] === 'GET') {
   const chmod = spawnSync("chmod", ["+x", join(temporary, "gh")]);
   assert.equal(chmod.status, 0);
   let sequence = 0;
-  const evidence = process.env.TICKET_17_EVIDENCE ? join(process.env.TICKET_17_EVIDENCE, temporary.split("/").at(-1)!) : null;
+  const evidenceRoot = process.env.TICKET_57_EVIDENCE ?? process.env.TICKET_54_EVIDENCE ?? process.env.TICKET_17_EVIDENCE;
+  const evidence = evidenceRoot ? join(evidenceRoot, temporary.split("/").at(-1)!) : null;
   const run = (args: string[], cwd = root) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 30000, env: { ...process.env, PATH: `${temporary}${delimiter}${process.env.PATH}`, CODEX_HOME: codex, CODEX_DISPATCH_HOME: dispatch, SCORECARD_FIXTURE: temporary } });
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 30000, env: { ...process.env, XDG_CONFIG_HOME: join(temporary, "xdg"), PATH: `${temporary}${delimiter}${process.env.PATH}`, AGY_BRAIN_DIR: join(temporary, "brain"), CODEX_HOME: codex, CODEX_DISPATCH_HOME: dispatch, SCORECARD_FIXTURE: temporary } });
     assert.ifError(result.error);
     if (evidence) {
       mkdirSync(evidence, { recursive: true });
@@ -222,6 +229,37 @@ test("失败 verify 和 pr-check 保留实际验证，成功 land 不累计合�
   } finally { f.cleanup(); }
 });
 
+test("失败用例按同一对象后来完整通过时的产品代码归类，缺证据不算误报", () => {
+  const f = fixture();
+  try {
+    const runner = join(f.temporary, "checker.cjs");
+    const flag = join(f.temporary, "failure");
+    f.write(runner, `const fs = require('node:fs'); if (fs.existsSync(${JSON.stringify(flag)})) { console.log('TAP version 13\\n# Subtest: saves a draft\\nnot ok 1 - saves a draft'); process.exitCode = 7; }`);
+    f.write(join(f.root, "docs/agents/run-spec.json"), JSON.stringify({ ...f.config, verificationCommand: [process.execPath, runner] }));
+    const commit = (file: string) => { f.git(["add", file]); f.git(["commit", "-m", "fixture update", "--", file]); };
+    commit("docs/agents/run-spec.json");
+    const check = (failed: boolean, args: string[] = []) => {
+      if (failed) f.write(flag, ""); else rmSync(flag, { force: true });
+      const r = f.run(["verify", ...args]);
+      assert.equal(r.status, failed ? 7 : 0, r.stdout + r.stderr);
+    };
+    check(true); check(true);
+    f.write(join(f.root, "tests/draft.ts"), "test"); commit("tests/draft.ts"); check(false);
+    check(true); f.write(join(f.root, "draft.ts"), "implementation"); commit("draft.ts"); check(false);
+    f.write(join(f.root, "draft.ts"), "uncommitted"); check(true); f.git(["restore", "draft.ts"]); check(false);
+    check(true); check(false, ["5"]);
+    const card = f.run(["scorecard", "2", "--dry-run"]);
+    assert.equal(card.status, 0, card.stderr);
+    const v = JSON.parse(card.stdout).verification.value;
+    const group = (count: number) => [{ name: "saves a draft", count, totalFailures: 5 }];
+    assert.deepEqual(v.failureCaseCounts, { unchanged: 2, changed: 1, unknown: 2 });
+    assert.deepEqual(v.failureCases, { unchanged: group(2), changed: group(1), unknown: group(2) });
+    assert.equal(v.unidentifiedFailures, 1);
+    assert.deepEqual(v.runs.filter((r: { failedTests?: string[] }) => r.failedTests).map((r: { productCodeChanged: boolean | null }) => r.productCodeChanged), [false, false, true, null, null]);
+    if (process.env.TICKET_98_EVIDENCE) f.write(join(process.env.TICKET_98_EVIDENCE, "scorecard-preview.json"), card.stdout);
+  } finally { f.cleanup(); }
+});
+
 test("verify 和 scorecard 帮助写明启动失败与合并失败的统计口径", () => {
   const f = fixture();
   try {
@@ -242,20 +280,44 @@ test("verify 和 scorecard 帮助写明启动失败与合并失败的统计口�
   } finally { f.cleanup(); }
 });
 
-const expected = (collectedAt: string) => {
+const expected = (collectedAt: string, claude: string) => {
+  const identity = (seat: string, framework = "codex") => ({ role: seat, seat, agent: framework, framework, model: null, actualModel: null, effort: null, actualEffort: null });
   const spans = (...bounds: [number, number][]) => ({ spans: bounds.map(([a, b]) => ({ start: at(a), end: at(b) })), minutes: bounds.reduce((sum, [a, b]) => sum + b - a, 0) });
-  const dispatch = (record: string, ticket: number | null, category: string, start: number, end: number, usage: ReturnType<typeof tokens>) => ({ record, ticket, seat: ticket ? "engineering" : "review", workType: "default", framework: "codex", model: null, effort: null, permission: null, actualModel: null, actualEffort: null, category: value(category), start: value(at(start)), end: value(at(end)), minutes: value(end - start), exitCode: value(0), usage: value(usage) });
-  const reasons = ["Codex 会话中未找到成功的 apply_patch 事件", "缺少派发开始或首次成功改文件事件", "首次改文件之前缺少累计 token_count"];
-  return { version: 2, spec: 2, mainFrameworks: ["claude"], dispatchLanes: value([{ framework: "codex", time: value(spans([0, 20])) }]), cutoffAt: at(51), collectedAt, verification: value({ runs: [
+  const dispatch = (record: string, ticket: number | null, category: string, start: number, end: number, usage: ReturnType<typeof tokens>) => ({ record, ticket, seat: ticket ? "engineering" : "review", workType: "default", framework: "codex", identity: identity(ticket ? "engineering" : "review"), model: null, effort: null, permission: null, actualModel: null, actualEffort: null, category: value(category), start: value(at(start)), end: value(at(end)), minutes: value(end - start), exitCode: value(0), usage: value(usage) });
+  const nonTicketReason = "非工程工单派发席位不统计工单一次通过率";
+  const cockpitSeat = (role: string, framework: string, seatSpans: { start: string; end: string }[], activeMinutes: number | null, medianFirstEditMinutes: number | null, freshInput: number, output: number, cachedReplay: number, turns: number | null, seatTickets: { total: number; firstPass: number; rework: number; redispatch: number; interrupted: number; dispatches: number; reworkDispatches: number } | null = null) => ({
+    ...identity(role, framework), runs: 1, spans: seatSpans, activeMinutes, medianFirstEditMinutes,
+    tickets: seatTickets ? { ...value(seatTickets), complete: true, anomalies: [] } : { ...value(null, nonTicketReason), complete: true, anomalies: [] },
+    usage: value({ freshInput, output, cachedReplay, input: freshInput + cachedReplay, turns }),
+    complete: true, anomalies: [],
+  });
+  const reason = "只读席位不统计首次编辑";
+  return { version: 3, spec: 2, startedAt: at(0), mainFrameworks: ["claude"], mainSessions: [{ session: "claude:main", path: claude, ...identity("design", "claude"), sources: { actualModel: null, actualEffort: null }, usage: tokens(150, 20, 10), child: false, startedAt: at(0), cutoffAt: at(51), spans: [{ start: at(0), end: at(21) }, { start: at(45), end: at(50) }] }],
+    subagents: [{ session: "claude:main:sidechain:claude:main", path: claude, child: true, ...identity("subagent", "claude"), sources: { actualModel: null, actualEffort: null }, usage: tokens(6, 2, 4) }, { session: "codex:child", ...identity("subagent"), usage: tokens(20, 10, 2) }], subagentAnomalies: [],
+    dispatchLanes: value([{ framework: "codex", anomalies: [], time: value(spans([0, 20])) }]), cutoffAt: at(51), collectedAt, verification: value({ runs: [
     { layer: "full", target: { kind: "ticket", number: 5 }, caller: "land", branch: "ticket/5", start: at(3), end: at(8), queuedMinutes: 2, minutes: 5, exitCode: 1 },
     { layer: "static", target: { kind: "main" }, caller: "verify", branch: "spec/2-test", start: at(9), end: at(10), queuedMinutes: 0, minutes: 1, exitCode: 0 },
-  ], fullCount: 1, fullMinutes: 5, staticCount: 1 }), merges: value({ landCount: 2, fullVerificationFailures: 1, stops: { rebaseConflict: 0, installFailure: 0, verificationFailure: 1, pushFailure: 0, other: 0 } }),
+  ], unidentifiedFailures: 1, fullCount: 1, fullMinutes: 5, staticCount: 1 }), merges: value({ landCount: 2, fullVerificationFailures: 1, stops: { rebaseConflict: 0, installFailure: 0, verificationFailure: 1, pushFailure: 0, other: 0 } }),
     dispatches: value([dispatch("gh-5", 5, "首次", 0, 20, tokens(1000, 800, 50)), dispatch("review-2-batch", null, "审查", 5, 15, tokens(200, 100, 20))]),
-    time: { dispatchSlots: value(spans([0, 20])), verification: value(spans([3, 8], [9, 10])), queue: value(spans([1, 3])), designLead: value(spans([0, 21], [45, 50])), waitingUser: value(spans([21, 45])) },
-    overhead: value([{ record: "gh-5", firstEditAt: value(at(4)), minutes: value(4), inputTokens: value(100) }, { record: "review-2-batch", firstEditAt: value(null, reasons[0]), minutes: value(null, reasons[1]), inputTokens: value(null, reasons[2]) }]),
+    time: { dispatchSlots: value(spans([0, 20])), verification: value(spans([3, 8], [9, 10])), queue: value(spans([1, 3])), designLead: value(spans([0, 21], [45, 50])), waitingUser: value(spans([21, 45])), longPause: value({ count: 0, ...spans(), intervals: [] }) },
+    overhead: value([{ record: "gh-5", firstEditAt: value(at(4)), minutes: value(4), inputTokens: value(100) }, { record: "review-2-batch", firstEditAt: value(null, reason), minutes: value(null, reason), inputTokens: value(null, reason) }]),
     userInterventions: value(4), failures: { dispatchWithoutReport: value(0), landStops: value(1), verificationLaunch: value(0) },
-    usage: { dispatches: value([{ seat: "engineering", framework: "codex", usage: value(tokens(1000, 800, 50)) }, { seat: "review", framework: "codex", usage: value(tokens(200, 100, 20)) }]), mainSession: value(tokens(150, 20, 10)), independentReview: value(tokens(10, 2, 4)), subagents: value(tokens(26, 12, 6)), subagentNotifications: value(99) },
-    missing: ["firstEditAt", "minutes", "inputTokens"].map((field, index) => ({ field: `overhead.review-2-batch.${field}`, reason: reasons[index] })),
+    usage: { dispatches: value([{ seat: "engineering", framework: "codex", identities: [identity("engineering")], anomalies: [], complete: true, usage: value(tokens(1000, 800, 50)) }, { seat: "review", framework: "codex", identities: [identity("review")], anomalies: [], complete: true, usage: value(tokens(200, 100, 20)) }]), mainSession: value(tokens(150, 20, 10)), independentReview: value(tokens(10, 2, 4)) },
+    cockpit: {
+      totals: { value: { freshInput: 452, output: 90, cachedReplay: 934, input: 1386, turns: null }, reason: null, complete: true, anomalies: [] },
+      activeMinutes: { value: 26, reason: null, complete: true, anomalies: [] },
+      wallSpanMinutes: { value: 50, reason: null, complete: true, anomalies: [] },
+      tickets: { value: { total: 1, firstPass: 1, rework: 0, redispatch: 0, interrupted: 0, dispatches: 1, reworkDispatches: 0 }, reason: null, complete: true, anomalies: [] },
+      seats: [
+        cockpitSeat("design", "claude", [{ start: at(0), end: at(21) }, { start: at(45), end: at(50) }], 26, null, 130, 10, 20, 2),
+        cockpitSeat("engineering", "codex", [{ start: at(0), end: at(20) }], 20, 4, 200, 50, 800, 2, { total: 1, firstPass: 1, rework: 0, redispatch: 0, interrupted: 0, dispatches: 1, reworkDispatches: 0 }),
+        cockpitSeat("review", "codex", [{ start: at(5), end: at(15) }], 10, null, 100, 20, 100, null),
+        cockpitSeat("spec-review", "claude", [], null, null, 8, 4, 2, null),
+        cockpitSeat("subagent", "claude", [], null, null, 4, 4, 2, 0),
+        cockpitSeat("subagent", "codex", [{ start: at(0), end: at(15) }], 15, null, 10, 2, 10, null),
+      ],
+    },
+    missing: [],
   };
 };
 
@@ -266,13 +328,13 @@ test("固定输入完整 JSON 与手写预期一致；静态层、调用次数�
     assert.equal(result.status, 0, result.stderr);
     const card = JSON.parse(result.stdout);
     assert.ok(Number.isFinite(Date.parse(card.collectedAt)));
-    assert.deepEqual(card, expected(card.collectedAt));
+    assert.deepEqual(card, expected(card.collectedAt, f.claude));
     for (const group of Object.values(card.time) as { value: { spans: { start: string; end: string }[]; minutes: number } }[]) assert.equal(group.value.minutes, group.value.spans.reduce((sum, item) => sum + (Date.parse(item.end) - Date.parse(item.start)) / 60000, 0));
     const directory = process.env.SCORECARD_EVIDENCE;
     if (directory) {
       mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, "fixed-scorecard.json"), result.stdout);
-      writeFileSync(join(directory, "expected-scorecard.json"), JSON.stringify(expected(card.collectedAt), null, 2) + "\n");
+      writeFileSync(join(directory, "expected-scorecard.json"), JSON.stringify(expected(card.collectedAt, f.claude), null, 2) + "\n");
       cpSync(f.records, join(directory, "fixed-input/records"), { recursive: true });
       cpSync(f.codex, join(directory, "fixed-input/codex"), { recursive: true });
       cpSync(f.dispatch, join(directory, "fixed-input/dispatch"), { recursive: true });
@@ -481,6 +543,55 @@ test("类别只用现有指令判断，损坏输入和无效参数退出2，帮�
   } finally { f.cleanup(); }
 });
 
+test("会话跨块的中文、长行和正在写入的末行不改变统计或无 ID 事件的去重", () => {
+  const f = fixture();
+  try {
+    const path = f.claude;
+    const match = { type: "assistant", timestamp: at(0), padding: "", message: { model: "跨块模型", id: "a", usage: { input_tokens: 7, output_tokens: 1 }, content: [] } };
+    match.padding = " ".repeat(65535 - Buffer.byteLength(JSON.stringify(match).split(match.message.model)[0]));
+    const user = { type: "user", timestamp: at(3), message: { content: "长正文".repeat(350000) } };
+    const lines = [JSON.stringify(match), JSON.stringify(user), JSON.stringify(user), JSON.stringify({ ...user, message: { content: "另一条正文" } })];
+    const complete = lines.join("\r\n");
+    for (const end of ["", '\r\n{"type":"user","message":"未写完']) {
+      f.write(path, complete + end);
+      const result = f.run(["scorecard", "2", "--session", path]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.equal(card.userInterventions.value, 2);
+      assert.equal(card.mainSessions[0].actualModel, match.message.model);
+      assert.deepEqual(card.mainSessions[0].usage, tokens(7, 0, 1));
+    }
+    for (const bad of ['{"type":oops}\n', '[]\n', 'not-json']) {
+      f.write(path, complete + "\n" + bad);
+      assert.equal(f.run(["scorecard", "2", "--session", path]).status, 2);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("派发原始日志跳过坏行，统一事件只统计换行封口的完整记录", () => {
+  const f = fixture();
+  try {
+    const long = "图".repeat(1024 * 1024);
+    const raw = join(f.records, "gh-5.log");
+    const events = join(f.records, "gh-5.events.jsonl");
+    f.write(raw, ["{bad}", JSON.stringify({ type: "thread.started", thread_id: "engineering", data: long }), JSON.stringify({ type: "item.started", item: { type: "command_execution", id: "甲" } })].join("\n"));
+    utimesSync(raw, new Date(at(52)), new Date(at(52)));
+    const turns = () => {
+      const result = f.run(["scorecard", "2"]);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout).cockpit.seats.find((item: { seat: string }) => item.seat === "engineering").usage.value.turns;
+    };
+    assert.equal(turns(), 1);
+    const line = (id: string) => JSON.stringify({ kind: "tool", phase: "start", at: at(3), id, args: long });
+    for (const tail of ['{"kind":', line("丙")]) {
+      f.write(events, line("甲") + "\n" + line("乙") + "\r\n" + tail);
+      assert.equal(turns(), 2);
+    }
+    f.write(events, line("甲") + "\n{bad}\n");
+    assert.equal(f.run(["scorecard", "2"]).status, 2);
+  } finally { f.cleanup(); }
+});
+
 test("wrapped patch、长元数据、未知类别和启动故障按实际记录处理", () => {
   const f = fixture();
   try {
@@ -504,7 +615,129 @@ test("wrapped patch、长元数据、未知类别和启动故障按实际记录�
   } finally { f.cleanup(); }
 });
 
-test("更新损坏的原评分表评论，不再新建；缺子代理用量不报成部分总量", () => {
+const fencedJson = (body: string) => {
+  const match = /^```json\n([\s\S]*?)\n```$/m.exec(body);
+  assert.ok(match, "评论缺少 JSON");
+  return match[1];
+};
+
+test("--post 按整条评论的 UTF-8 字节数选择版本：中文和表情恰好装满时发原文，多一个字节才精简", () => {
+  const f = fixture();
+  try {
+    const preview = f.run(["scorecard", "2", "--post", "--dry-run"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    const body = preview.stderr.slice(preview.stderr.indexOf("<!-- run-spec-scorecard:v3 -->")).trimEnd();
+    const room = 262144 - Buffer.byteLength(body);
+    const padding = "中😀".repeat(Math.floor(room / 7)) + "x".repeat(room % 7);
+    const pad = (text: string) => f.lines(join(f.records, "verification.jsonl"), f.ledger.map((row, i) => i === 1 ? { ...row, branch: row.branch + text } : row));
+    pad(padding);
+    const full = f.run(["scorecard", "2", "--post"]);
+    assert.equal(full.status, 0, full.stderr);
+    const [first] = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.equal(Buffer.byteLength(first.body), 262144);
+    assert.equal(fencedJson(first.body), full.stdout.trimEnd());
+    pad(padding + "x");
+    const over = f.run(["scorecard", "2", "--post"]);
+    assert.equal(over.status, 0, over.stderr);
+    assert.match(over.stderr, /未指定 --out.*未保存/);
+    const comments = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].id, first.id);
+    assert.match(comments[0].body, /精简版/);
+    assert.match(comments[0].body, /未指定 --out.*未保存/);
+    const original = JSON.parse(over.stdout);
+    assert.equal(original.verification.value.runs[1].branch, f.ledger[1].branch + padding + "x");
+    assert.equal(JSON.parse(fencedJson(comments[0].body)).verification.value.runs, undefined);
+  } finally { f.cleanup(); }
+});
+
+test("--post 超长样本：预览与文件保留完整数据，精简评论可更新并通过 cleanup", () => {
+  const f = fixture();
+  try {
+    f.lines(join(f.records, "verification.jsonl"), [...f.ledger, ...Array.from({ length: 1400 }, () => f.ledger[0])]);
+    const args = ["scorecard", "2", "--post", "--session", f.claude, "--record", "qa-aux", "--out", "full-scorecard.json"];
+    const preview = f.run([...args, "--dry-run"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stderr, /新建 spec #2/);
+    assert.deepEqual(JSON.parse(readFileSync(f.comments, "utf8")), []);
+    const out = join(f.root, "full-scorecard.json");
+    assert.equal(existsSync(out), false);
+    assert.ok(Buffer.byteLength(preview.stdout) > 500000);
+    const evidence = process.env.SCORECARD_POST_EVIDENCE;
+    if (evidence) {
+      f.write(join(evidence, "full-scorecard.json"), preview.stdout);
+      f.write(join(evidence, "comment-preview.md"), preview.stderr);
+    }
+    assert.equal(JSON.parse(fencedJson(preview.stderr)).collectedAt, JSON.parse(preview.stdout).collectedAt);
+    const post = f.run(args);
+    assert.equal(post.status, 0, post.stderr);
+    assert.equal(post.stdout, "");
+    const full = JSON.parse(readFileSync(out, "utf8"));
+    const [first] = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.match(first.body, /^<!-- run-spec-scorecard:v3 -->/);
+    assert.match(first.body, /精简版/);
+    assert.match(first.body, /full-scorecard\.json/);
+    const compact = JSON.parse(fencedJson(first.body));
+    assert.deepEqual(compact.recordBindings, ["qa-aux"]);
+    const { runs, ...verificationTotals } = full.verification.value;
+    assert.deepEqual(compact.verification.value, verificationTotals);
+    assert.equal(runs.length, 1402);
+    assert.equal(full.omitted, undefined);
+    assert.ok(full.dispatches.value.length > 0);
+    assert.ok(full.cockpit.seats.length > 0);
+    for (const key of ["version", "spec", "cutoffAt", "collectedAt", "recordBindings", "merges", "failures"]) assert.deepEqual(compact[key], full[key]);
+    for (const key of ["totals", "tickets", "activeMinutes", "wallSpanMinutes"]) {
+      const { anomalies, ...metric } = full.cockpit[key];
+      assert.deepEqual(compact.cockpit[key], metric);
+    }
+    for (const path of compact.omitted as string[]) {
+      const parts = path.split(".");
+      const key = parts.pop()!;
+      const parent = parts.reduce((obj, name) => obj[name], full);
+      assert.ok(Object.hasOwn(parent, key), path);
+      delete parent[key];
+    }
+    const { omitted, ...kept } = compact;
+    assert.deepEqual(kept, full);
+    const again = f.run(args);
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stderr, /已更新/);
+    const comments = JSON.parse(readFileSync(f.comments, "utf8"));
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].id, first.id);
+    const cleanup = f.run(["cleanup", "2", "--dry-run"]);
+    assert.equal(cleanup.status, 0, cleanup.stderr);
+    assert.match(cleanup.stdout, /评分表检查通过/);
+  } finally { f.cleanup(); }
+});
+
+test("--post 精简版不截断记录关联：必要时去掉缩进，仍装不下则保留原评论", () => {
+  const f = fixture();
+  try {
+    rmSync(join(f.records, "verification.jsonl"));
+    const bindings = Array.from({ length: 1100 }, (_, i) => ({ name: `aux-${i}`.padEnd(248, "x"), spec: 2, registeredAt: at(10) }));
+    const bind = (count: number) => f.write(join(f.records, "scorecard-records.json"), JSON.stringify({ version: 1, records: bindings.slice(0, count) }));
+    const args = ["scorecard", "2", "--post", "--out", "full.json"];
+    bind(1024);
+    const first = f.run(args);
+    assert.equal(first.status, 0, first.stderr);
+    const saved = readFileSync(f.comments, "utf8");
+    const json = fencedJson(JSON.parse(saved)[0].body);
+    assert.equal(json.includes("\n"), false);
+    const compact = JSON.parse(json);
+    assert.equal(compact.recordBindings.length, 1024);
+    assert.equal(compact.verification.value, null);
+    assert.ok(compact.verification.reason);
+    bind(1100);
+    const refused = f.run(args);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.match(refused.stderr, /仍超过.*未发布/);
+    assert.equal(readFileSync(f.comments, "utf8"), saved);
+    assert.equal(JSON.parse(readFileSync(join(f.root, "full.json"), "utf8")).recordBindings.length, 1100);
+  } finally { f.cleanup(); }
+});
+
+test("更新损坏的原评分表评论，不再新建", () => {
   const f = fixture();
   try {
     f.write(f.comments, JSON.stringify([{ id: 101, body: "<!-- run-spec-scorecard:v1 -->\n损坏的旧评论" }]));
@@ -512,12 +745,6 @@ test("更新损坏的原评分表评论，不再新建；缺子代理用量不�
     const comments = JSON.parse(readFileSync(f.comments, "utf8"));
     assert.equal(comments.length, 1);
     assert.equal(comments[0].id, 101);
-    const path = f.sessionFile("child");
-    const rows = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    f.lines(path, rows.filter((row) => row.payload?.type !== "token_count"));
-    const card = JSON.parse(f.run(["scorecard", "2", "--session", f.claude]).stdout);
-    assert.equal(card.usage.subagents.value, null);
-    assert.equal(card.usage.subagentNotifications.value, 99);
   } finally { f.cleanup(); }
 });
 
@@ -629,7 +856,10 @@ test("显式辅助关联持久幂等，精确名隔离，跨 spec 冲突和缺�
     assert.equal(missing.status, 0, missing.stderr);
     const absent = JSON.parse(missing.stdout);
     assert.ok(absent.missing.some((item: { field: string }) => item.field === "dispatches.missing-work.start"));
-    assert.equal(absent.usage.dispatches.value.find((g: { seat: string }) => g.seat === "research").usage.value, null);
+    const partial = absent.usage.dispatches.value.find((g: { seat: string }) => g.seat === "research");
+    assert.deepEqual(partial.usage.value, tokens(30, 10, 4));
+    assert.equal(partial.complete, false);
+    assert.ok(partial.anomalies.some((item: { record: string }) => item.record === "missing-work"));
   } finally { f.cleanup(); }
 });
 
@@ -910,35 +1140,925 @@ test("多框架派发按席位和框架分组，保留配置与实际模型并�
     const result = f.run(["scorecard", "2"]);
     assert.equal(result.status, 0, result.stderr);
     const card = JSON.parse(result.stdout);
-    assert.deepEqual(card.usage.dispatches.value, [{ seat: "engineering", framework: "pi", usage: value(tokens(120, 20, 10)) }, { seat: "review", framework: "claude", usage: value(tokens(200, 10, 5)) }]);
+    assert.deepEqual(card.usage.dispatches.value.map(({ seat, framework, usage }: Record<string, any>) => ({ seat, framework, usage })), [{ seat: "engineering", framework: "pi", usage: value(tokens(120, 20, 10)) }, { seat: "review", framework: "claude", usage: value(tokens(200, 10, 5)) }]);
     assert.deepEqual(card.dispatchLanes.value.map((g: { framework: string }) => g.framework), ["claude", "pi"]);
     const dispatch = card.dispatches.value.find((row: { record: string }) => row.record === "gh-5-second");
     assert.equal(dispatch.minutes.value, 20);
     for (const [key, expected] of Object.entries({ seat: "engineering", framework: "pi", workType: "前端", model: "configured", effort: "high", actualModel: "actual", actualEffort: "medium", permission: "read-only" })) assert.equal(dispatch[key], expected);
     f.write(join(f.records, "gh-5-second.json"), JSON.stringify({ v: 1, framework: "pi", seat: "engineering", success: true, usage: null }));
     const incomplete = JSON.parse(f.run(["scorecard", "2"]).stdout);
-    assert.equal(incomplete.usage.dispatches.value[0].usage.value, null);
-    assert.ok(incomplete.usage.dispatches.value[0].usage.reason);
+    assert.deepEqual(incomplete.usage.dispatches.value[0].usage.value, tokens(100, 10, 5));
+    assert.equal(incomplete.usage.dispatches.value[0].complete, false);
+    assert.equal(incomplete.usage.dispatches.value[0].anomalies[0].record, "gh-5-second");
     assert.deepEqual(incomplete.usage.dispatches.value[1].usage.value, tokens(200, 10, 5));
   } finally { f.cleanup(); }
 });
 
-test("cleanup 接受新旧两版评分表，post 原位升级旧评论且重复新旧评论拦截", () => {
+test("cleanup 接受三版评分表，post 原位升级旧评论且重复新旧评论拦截", () => {
   const f = fixture();
   try {
     assert.equal(f.run(["scorecard", "2", "--post"]).status, 0);
     const comments = JSON.parse(readFileSync(f.comments, "utf8"));
-    assert.match(comments[0].body, /^<!-- run-spec-scorecard:v2 -->/);
+    assert.match(comments[0].body, /^<!-- run-spec-scorecard:v3 -->/);
     assert.equal(f.run(["cleanup", "2", "--dry-run"]).status, 0);
-    comments[0].body = comments[0].body.replace("scorecard:v2", "scorecard:v1").replace('"version": 2', '"version": 1');
-    f.write(f.comments, JSON.stringify(comments));
-    assert.equal(f.run(["cleanup", "2", "--dry-run"]).status, 0);
-    assert.equal(f.run(["scorecard", "2", "--post"]).status, 0);
-    const updated = JSON.parse(readFileSync(f.comments, "utf8"));
-    assert.equal(updated.length, 1);
-    assert.equal(updated[0].id, comments[0].id);
-    assert.match(updated[0].body, /^<!-- run-spec-scorecard:v2 -->/);
-    f.write(f.comments, JSON.stringify([...comments, { ...updated[0], id: 102 }]));
+    const currentBody = comments[0].body;
+    for (const version of [1, 2]) {
+      comments[0].body = currentBody.replace("scorecard:v3", `scorecard:v${version}`).replace('"version": 3', `"version": ${version}`);
+      f.write(f.comments, JSON.stringify(comments));
+      const cleanup = f.run(["cleanup", "2", "--dry-run"]);
+      assert.equal(cleanup.status, 0, cleanup.stderr);
+      assert.match(cleanup.stdout, /评分表检查通过/);
+      assert.equal(f.run(["scorecard", "2", "--post"]).status, 0);
+      const updated = JSON.parse(readFileSync(f.comments, "utf8"));
+      assert.equal(updated.length, 1);
+      assert.equal(updated[0].id, comments[0].id);
+      assert.match(updated[0].body, /^<!-- run-spec-scorecard:v3 -->/);
+    }
+    f.write(f.comments, JSON.stringify([...comments, { ...comments[0], body: currentBody, id: 102 }]));
     assert.equal(f.run(["scorecard", "2", "--post"]).status, 1);
+  } finally { f.cleanup(); }
+});
+
+const moment = (minute: number) => new Date(Date.parse(at(0)) + minute * 60000).toISOString();
+const agyStep = (minute: number, step_index: number, extra: Record<string, unknown> = {}) => ({ source: "MODEL", type: "PLANNER_RESPONSE", step_index, created_at: moment(minute), input_tokens: 10, cache_read_tokens: 20, output_tokens: 3, content: "请确认", ...extra });
+const agyUser = (minute: number, step_index: number) => ({ source: "USER_EXPLICIT", type: "USER_INPUT", step_index, created_at: moment(minute), content: "继续" });
+const agyFile = (f: ReturnType<typeof fixture>, id: string) => join(f.temporary, "brain", id, ".system_generated/logs/transcript.jsonl");
+const clearSources = (f: ReturnType<typeof fixture>) => {
+  for (const directory of [f.records, join(f.worktree, ".codex-runs"), f.dispatch, f.codex]) rmSync(directory, { recursive: true, force: true });
+};
+
+test("共享 sessionId 的 Claude 主日志、sidechain 与重叠快照合并不受传入顺序影响", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const response = (minute: number, id: string, extra = {}) => ({ type: "assistant", uuid: id, sessionId: "shared", timestamp: moment(minute), message: { id, model: "claude-fixture", content: [{ type: "text", text: "回复" }], usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 1 } }, ...extra });
+    const initial = [{ type: "user", uuid: "start", sessionId: "shared", timestamp: moment(0), message: { content: "开始" } }, response(1, "main-first")];
+    const child = response(2, "child-reply", { isSidechain: true, agentId: "child-a" });
+    const childLast = response(4, "child-last", { isSidechain: true, agentId: "child-a" });
+    const older = join(f.temporary, "claude-old.jsonl");
+    const newer = join(f.temporary, "claude-new.jsonl");
+    const sidechain = join(f.temporary, "claude-child.jsonl");
+    f.lines(older, initial);
+    f.lines(newer, [...initial, child, response(3, "main-last")]);
+    f.lines(sidechain, [child, childLast]);
+    let expected;
+    for (const paths of [[older, sidechain, newer], [older, newer, sidechain], [sidechain, older, newer], [sidechain, newer, older], [newer, older, sidechain], [newer, sidechain, older]]) {
+      const result = f.run(["scorecard", "2", ...paths.flatMap((path) => ["--session", path])]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.deepEqual(card.usage.mainSession.value, tokens(24, 4, 2));
+      assert.equal(card.mainSessions.length, 1);
+      assert.equal(card.subagents.length, 1);
+      assert.equal(card.subagents[0].session, "claude:shared:sidechain:child-a");
+      assert.equal(card.userInterventions.value, 1);
+      assert.equal(card.time.designLead.value.minutes, 3);
+      assert.deepEqual(card.subagentAnomalies, []);
+      const actual = { mainSessions: card.mainSessions, subagents: card.subagents, usage: card.usage, time: card.time, missing: card.missing };
+      if (expected) assert.deepEqual(actual, expected);
+      else expected = actual;
+    }
+  } finally { f.cleanup(); }
+});
+
+for (const framework of ["agy", "codex"]) {
+  test(`${framework} 窗前启动的子代理保留窗内用量，完全窗外子代理不计入`, () => {
+    const f = fixture();
+    try {
+      clearSources(f);
+      const childIds = ["active-child", "before-child", "after-child"];
+      let main: string;
+      if (framework === "agy") {
+        main = agyFile(f, "window-parent");
+        f.lines(main, [agyUser(0, 0), agyStep(1, 1, { tool_calls: [{ name: "invoke_subagent", args: {} }] }),
+          { type: "GENERIC", source: "MODEL", created_at: moment(2), content: childIds.map((conversationId) => JSON.stringify({ conversationId })).join("\n") }, agyUser(6, 3), agyStep(10, 4)]);
+        for (const [index, id] of childIds.entries()) f.lines(agyFile(f, id), index === 0
+          ? [agyUser(2, 0), agyStep(4, 1), agyStep(5, 2), agyStep(10, 3), agyStep(11, 4)]
+          : [agyUser(index === 1 ? 2 : 11, 0), agyStep(index === 1 ? 4 : 12, 1)]);
+      } else {
+        main = f.sessionFile("window-parent");
+        const meta = (id: string, minute: number, parent?: string) => ({ type: "session_meta", timestamp: moment(minute), payload: { id, cwd: f.root, ...(parent ? { parent_thread_id: parent } : {}) } });
+        const message = (minute: number) => ({ type: "response_item", timestamp: moment(minute), payload: { type: "message", role: "user", content: [{ type: "input_text", text: "继续" }] } });
+        const snapshot = (minute: number, n: number) => ({ type: "event_msg", timestamp: moment(minute), payload: { type: "token_count", info: { total_token_usage: { input_tokens: n, cached_input_tokens: n / 2, output_tokens: n / 10 } } } });
+        f.lines(main, [meta("window-parent", 0), message(0), message(6), snapshot(10, 100)]);
+        for (const [index, id] of childIds.entries()) f.lines(f.sessionFile(id), index === 0
+          ? [meta(id, 2, "window-parent"), message(2), snapshot(4, 100), snapshot(5, 130), snapshot(10, 160), snapshot(11, 1000)]
+          : [meta(id, index === 1 ? 2 : 11, "window-parent"), snapshot(index === 1 ? 4 : 12, 1000)]);
+      }
+      const result = f.run(["scorecard", "2", "--session", main, "--started-at", moment(5), "--cutoff-at", moment(10)]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.deepEqual(card.subagents.map((child: { session: string }) => child.session), [`${framework}:active-child`]);
+      assert.deepEqual(card.subagentAnomalies, []);
+      assert.equal(card.userInterventions.value, 1);
+      assert.equal(card.startedAt, moment(5));
+      assert.equal(card.cutoffAt, moment(10));
+      if (framework === "codex") {
+        f.write(join(f.records, "window-dispatch.log"), JSON.stringify({ type: "thread.started", thread_id: "window-parent", _at: moment(0) }) + "\n");
+        f.write(join(f.records, "window-dispatch.json"), JSON.stringify({ v: 1, framework: "codex", seat: "engineering", permission: "workspace-write", success: true, usage: { input: 100, cached: 50, output: 10 }, started: moment(0), at: moment(10), exit: 0 }));
+        const dispatchResult = f.run(["scorecard", "2", "--record", "window-dispatch", "--started-at", moment(5), "--cutoff-at", moment(10)]);
+        assert.equal(dispatchResult.status, 0, dispatchResult.stderr);
+        const dispatchCard = JSON.parse(dispatchResult.stdout);
+        assert.deepEqual(dispatchCard.subagents.map((child: { session: string }) => child.session), ["codex:active-child"]);
+      }
+    } finally { f.cleanup(); }
+  });
+}
+
+test("Claude 同 message.id 的流分片在首次编辑前只累计一份输入 Token", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const name = "claude-fragments";
+    f.write(join(f.records, `${name}.json`), JSON.stringify({ v: 1, framework: "claude", seat: "engineering", permission: "workspace-write", success: true, usage: { input: 180, cached: 30, output: 5 }, started: moment(0), at: moment(10), exit: 0 }));
+    const fragment = (minute: number, id: string, input: number, cache: number, tool: string) => ({ type: "assistant", timestamp: moment(minute), message: { id, content: [{ type: "tool_use", name: tool }], usage: { input_tokens: input, cache_read_input_tokens: cache, output_tokens: 1 } } });
+    f.lines(join(f.records, `${name}.log`), [fragment(1, "read", 100, 20, "Read"), fragment(2, "read", 100, 20, "Read"), fragment(3, "write", 50, 10, "Read"), fragment(4, "write", 50, 10, "Edit"), fragment(5, "later", 999, 0, "Write")]);
+    const result = f.run(["scorecard", "2", "--record", name]);
+    assert.equal(result.status, 0, result.stderr);
+    const card = JSON.parse(result.stdout);
+    assert.equal(card.overhead.value[0].firstEditAt.value, moment(4));
+    assert.equal(card.overhead.value[0].minutes.value, 4);
+    assert.equal(card.overhead.value[0].inputTokens.value, 180);
+  } finally { f.cleanup(); }
+});
+
+test("默认起点包含主会话写 spec 阶段，默认截点沿用本地记录，显式边界精确切分", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.lines(join(f.records, "verification.jsonl"), [{ ...f.ledger[1], branch: "spec/2-draft", startedAt: moment(5), finishedAt: moment(10), verification: { startedAt: moment(5), finishedAt: moment(10), exitCode: 0 } }]);
+    const reply = (minute: number) => ({ type: "assistant", uuid: `reply-${minute}`, sessionId: "draft", timestamp: moment(minute), message: { id: `reply-${minute}`, content: [{ type: "text", text: "写 spec" }], usage: { input_tokens: 10, output_tokens: 1 } } });
+    f.lines(f.claude, [{ type: "user", uuid: "draft-start", sessionId: "draft", timestamp: moment(0), message: { content: "起草 spec" } }, reply(1), reply(5), reply(10), reply(11)]);
+    const args = ["scorecard", "2", "--session", f.claude];
+    for (const [bounds, start, end, count] of [[[], 0, 10, 3], [["--started-at", moment(5)], 5, 10, 2], [["--started-at", moment(5), "--cutoff-at", moment(11)], 5, 11, 3]] as const) {
+      const result = f.run([...args, ...bounds]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.equal(card.startedAt, moment(start));
+      assert.equal(card.cutoffAt, moment(end));
+      assert.deepEqual(card.usage.mainSession.value, tokens(count * 10, 0, count));
+      assert.equal(card.mainSessions[0].startedAt, moment(start === 0 ? 0 : 5));
+      assert.equal(card.mainSessions[0].cutoffAt, moment(end));
+    }
+    f.lines(join(f.records, "verification.jsonl"), [{ ...f.ledger[1], branch: "spec/2-draft", startedAt: moment(-5), finishedAt: moment(10), verification: { startedAt: moment(-5), finishedAt: moment(10), exitCode: 0 } }]);
+    const earlierLocal = f.run(args);
+    assert.equal(earlierLocal.status, 0, earlierLocal.stderr);
+    const earlierCard = JSON.parse(earlierLocal.stdout);
+    assert.equal(earlierCard.startedAt, moment(-5));
+    assert.deepEqual(earlierCard.usage.mainSession.value, tokens(30, 0, 3));
+    const help = f.run(["scorecard", "--help"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /较早/);
+    assert.match(help.stdout, /写 spec/);
+  } finally { f.cleanup(); }
+});
+
+test("agy 会话 ID、目录、路径解析与子代理去重，缺模型只接受手工补录，Token 含缓存", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const main = agyFile(f, "main-agy");
+    const child = agyFile(f, "child-agy");
+    f.lines(main, [agyUser(0, 0), agyUser(0.5, 0), agyStep(1, 1, { model: null, input_tokens: 10924, cache_read_tokens: 0, output_tokens: 2, tool_calls: [{ name: "invoke_subagent", args: {} }] }),
+      { type: "GENERIC", source: "MODEL", step_index: 2, created_at: moment(2), content: 'Created the following subagent: {"conversationId":"child-agy"}' },
+      agyStep(3, 3, { input_tokens: 6376, cache_read_tokens: 10925, output_tokens: 5 }), agyUser(30, 4),
+      agyStep(31, 5, { input_tokens: 999999, cache_read_tokens: 999999, tool_calls: [{ name: "invoke_subagent", args: { conversationId: "outside-child" } }] })]);
+    f.lines(child, [agyUser(2, 0), agyStep(3, 1, { model: "child-model", effort: "low" }), agyStep(31, 2, { input_tokens: 999999 })]);
+    f.write(join(f.temporary, "settings.json"), JSON.stringify({ model: "global-guess-must-not-appear" }));
+    for (const source of ["main-agy", join(f.temporary, "brain/main-agy"), main]) {
+      const result = f.run(["scorecard", "2", "--session", source, "--session", child, "--session", main, "--cutoff-at", moment(30)]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.deepEqual(card.mainFrameworks, ["agy"]);
+      assert.equal(card.mainSessions.length, 1);
+      assert.equal(card.mainSessions[0].actualModel, null);
+      assert.deepEqual(card.mainSessions[0].sources, { actualModel: null, actualEffort: null });
+      assert.deepEqual(card.usage.mainSession.value, tokens(28225, 10925, 7));
+      assert.equal(card.subagents.length, 1);
+      assert.equal(card.subagents[0].actualModel, "child-model");
+      assert.equal(card.subagents[0].actualEffort, "low");
+      assert.equal(card.userInterventions.value, 3);
+      assert.equal(card.time.waitingUser.value.minutes, 27);
+      assert.equal(card.time.designLead.value.minutes, 3);
+      assert.deepEqual(card.dispatches.value, []);
+      assert.deepEqual(card.usage.dispatches.value, []);
+      assert.equal(card.time.dispatchSlots.value.minutes, 0);
+      assert.equal(card.failures.dispatchWithoutReport.value, 0);
+      assert.ok(!card.missing.some((item: { field: string }) => /dispatch|overhead/i.test(item.field)));
+    }
+    const manual = f.run(["scorecard", "2", "--session", main, "--main-model", "explicit-model", "--main-effort", "high", "--cutoff-at", moment(30)]);
+    const card = JSON.parse(manual.stdout);
+    assert.equal(manual.status, 0, manual.stderr);
+    assert.equal(card.mainSessions[0].actualModel, "explicit-model");
+    assert.equal(card.mainSessions[0].actualEffort, "high");
+    assert.deepEqual(card.mainSessions[0].sources, { actualModel: "manual", actualEffort: "manual" });
+    assert.equal(card.subagents[0].actualModel, "child-model");
+    const recordedRows = readFileSync(main, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    recordedRows[2].model = "recorded-model";
+    recordedRows[2].effort = "low";
+    f.lines(main, recordedRows);
+    const recorded = JSON.parse(f.run(["scorecard", "2", "--session", main, "--main-model", "ignored-model", "--main-effort", "high", "--cutoff-at", moment(30)]).stdout);
+    assert.equal(recorded.mainSessions[0].actualModel, "recorded-model");
+    assert.equal(recorded.mainSessions[0].actualEffort, "low");
+    assert.deepEqual(recorded.mainSessions[0].sources, { actualModel: "session", actualEffort: "session" });
+    rmSync(child);
+    const missing = JSON.parse(f.run(["scorecard", "2", "--session", main, "--cutoff-at", moment(30)]).stdout);
+    assert.match(missing.subagentAnomalies[0], /子代理会话文件不存在/);
+  } finally { f.cleanup(); }
+});
+
+test("四框架闭区间切片与 10、11、45、46 分钟边界，跨夜超过 45 分钟的停顿单列", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const timings = [[0, "assistant"], [10, "user"], [11, "assistant"], [22, "user"], [23, "assistant"], [68, "user"], [69, "assistant"], [115, "user"], [116, "assistant"], [236, "user"]] as const;
+    for (const framework of ["claude", "codex", "pi", "agy"]) {
+      const path = join(f.temporary, `window-${framework}.jsonl`);
+      const messages = [[-1, "user"], ...timings, [237, "user"]].map(([minute, role], index) => {
+        const time = Number(minute);
+        if (framework === "agy") return role === "user" ? agyUser(time, index) : agyStep(time, index, { model: "actual-agy", effort: "high" });
+        const message = { role, model: role === "assistant" ? `actual-${framework}` : undefined, content: [{ type: "text", text: role === "user" ? "确认" : "请确认" }], usage: framework === "pi" ? { input: 1, cacheRead: 1, output: 1 } : { input_tokens: 1, output_tokens: 1 } };
+        if (framework === "claude") return { type: role, uuid: `${index}`, sessionId: "window", timestamp: moment(time), message: { ...message, id: `${index}` } };
+        if (framework === "pi") return { type: "message", id: `${index}`, timestamp: moment(time), message };
+        return { type: "response_item", timestamp: moment(time), payload: { type: "message", ...message } };
+      });
+      f.lines(path, framework === "pi" ? [{ type: "session", id: "window", timestamp: moment(-2) }, { type: "thinking_level_change", thinkingLevel: "high", timestamp: moment(-1) }, ...messages]
+        : framework === "codex" ? [{ type: "session_meta", timestamp: moment(-2), payload: { id: "window", cwd: f.root } }, { type: "turn_context", timestamp: moment(-1), payload: { model: "actual-codex", effort: "high" } }, ...messages, { type: "token_usage_record", timestamp: moment(236), payload: { thread_token_usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 5 } } }] : messages);
+      const result = f.run(["scorecard", "2", "--session", path, "--started-at", moment(0), "--cutoff-at", moment(236)]);
+      assert.equal(result.status, 0, result.stderr);
+      const card = JSON.parse(result.stdout);
+      assert.equal(card.startedAt, moment(0));
+      assert.equal(card.cutoffAt, moment(236));
+      assert.equal(card.time.waitingUser.value.minutes, 56);
+      assert.equal(card.time.longPause.value.count, 2);
+      assert.equal(card.time.longPause.value.minutes, 166);
+      assert.deepEqual(card.time.longPause.value.intervals, [{ start: moment(69), end: moment(115) }, { start: moment(116), end: moment(236) }]);
+      assert.equal(card.userInterventions.value, 5);
+      assert.equal(card.mainSessions[0].actualModel, `actual-${framework}`);
+      assert.deepEqual(card.usage.mainSession.value, framework === "agy" ? tokens(150, 100, 15) : framework === "pi" ? tokens(10, 5, 5) : tokens(5, 0, 5));
+    }
+  } finally { f.cleanup(); }
+});
+
+test("Codex 窗内累计用量扣窗前基线，原生后代按同一时间窗切片且归因", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const main = f.sessionFile("main-window");
+    const snapshot = (minute: number, n: number) => ({ type: "event_msg", timestamp: moment(minute), payload: { type: "token_count", info: { total_token_usage: { input_tokens: n, cached_input_tokens: n / 2, output_tokens: n / 10 } } } });
+    const message = (minute: number, role: string) => ({ type: "response_item", timestamp: moment(minute), payload: { type: "message", role, content: [{ type: "input_text", text: "会话" }] } });
+    f.lines(main, [{ type: "session_meta", timestamp: moment(0), payload: { id: "main-window", cwd: f.root } }, message(0, "user"), snapshot(4, 100), message(5, "user"), snapshot(5, 120), message(6, "assistant"), message(30, "user"), snapshot(30, 200), message(31, "user"), snapshot(31, 1000)]);
+    f.lines(f.sessionFile("child-window"), [{ type: "session_meta", timestamp: moment(6), payload: { id: "child-window", cwd: f.root, parent_thread_id: "main-window" } }, { type: "turn_context", timestamp: moment(6), payload: { model: "child-codex", effort: "medium" } }, message(6, "assistant"), snapshot(30, 60), snapshot(31, 1000)]);
+    const result = f.run(["scorecard", "2", "--session", main, "--started-at", moment(5), "--cutoff-at", moment(30)]);
+    assert.equal(result.status, 0, result.stderr);
+    const card = JSON.parse(result.stdout);
+    assert.deepEqual(card.usage.mainSession.value, tokens(100, 50, 10));
+    assert.equal(card.subagents[0].actualModel, "child-codex");
+    assert.equal(card.subagents[0].actualEffort, "medium");
+    assert.equal(card.userInterventions.value, 2);
+    assert.equal(card.time.waitingUser.value.minutes, 24);
+  } finally { f.cleanup(); }
+});
+
+test("四框架派发角色与首次写改工具耗时，只读席位固定 null", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const records: string[] = [];
+    for (const [framework, tool] of [["codex", "apply_patch"], ["claude", "Edit"], ["claude", "Write"], ["claude", "MultiEdit"], ["pi", "edit"], ["pi", "write"], ["agy", "edit_file"], ["agy", "write_file"]]) for (const readOnly of [false, true]) {
+      const name = `${framework}-${tool}-${readOnly ? "read" : "write"}`;
+      records.push(name);
+      f.write(join(f.records, `${name}.json`), JSON.stringify({ v: 1, framework, seat: "engineering", permission: readOnly ? "read-only" : "workspace-write", model: "configured", effort: "high", actualModel: `actual-${framework}`, actualEffort: "medium", success: true, usage: { input: 100, cached: 10, output: 5 }, started: moment(0), at: moment(10), exit: 0 }));
+      const call = framework === "agy" ? agyStep(3, 0, { tool_calls: [{ name: tool, args: {} }] }) : { timestamp: moment(3), type: framework === "pi" ? "message_end" : "assistant", message: { role: "assistant", content: [{ type: framework === "pi" ? "toolCall" : "tool_use", name: tool }], usage: { input: 10, output: 1, input_tokens: 10, output_tokens: 1 } } };
+      if (framework === "codex") {
+        f.lines(join(f.records, `${name}.log`), [{ type: "thread.started", thread_id: name, _at: moment(0) }]);
+        f.lines(f.sessionFile(name), [{ type: "session_meta", timestamp: moment(0), payload: { id: name, cwd: f.root } }, { type: "response_item", timestamp: moment(3), payload: { type: "function_call", name: "apply_patch", call_id: "edit" } }, { type: "response_item", timestamp: moment(4), payload: { type: "function_call_output", call_id: "edit", output: "Success. Updated the following files" } }]);
+      } else if (framework === "pi" && tool === "write") {
+        f.lines(join(f.records, `${name}.log`), [{ type: "tool_execution_start", toolName: tool, _at: moment(4) }]);
+        f.lines(join(f.records, `${name}.pi-sessions/session.jsonl`), [{ type: "session", id: name, timestamp: moment(0) }, { ...call, type: "message", id: "edit" }]);
+      } else if (framework === "agy" && tool === "write_file") f.lines(join(f.records, `${name}.events.jsonl`), [{ v: 1, seq: 1, at: Date.parse(moment(3)), kind: "tool", phase: "start", name: tool }]);
+      else f.lines(join(f.records, `${name}.log`), [call]);
+    }
+    const result = f.run(["scorecard", "2", ...records.flatMap((name) => ["--record", name])]);
+    assert.equal(result.status, 0, result.stderr);
+    const card = JSON.parse(result.stdout);
+    for (const item of card.dispatches.value) {
+      assert.deepEqual(item.identity, { role: "engineering", seat: "engineering", agent: item.framework, framework: item.framework, model: "configured", actualModel: `actual-${item.framework}`, effort: "high", actualEffort: "medium" });
+      const overhead = card.overhead.value.find((row: { record: string }) => row.record === item.record);
+      assert.equal(overhead.minutes.value, item.record.endsWith("-read") ? null : 3);
+    }
+    for (const group of card.usage.dispatches.value) assert.equal(group.identities[0].actualEffort, "medium");
+  } finally { f.cleanup(); }
+});
+
+test("cockpit 按角色（框架 · 模型 · 思考强度）聚合矩阵，校验三项 Token 恒等式、工具轮数去重与旧记录缺数降级", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const main = agyFile(f, "cockpit-main");
+    const child = agyFile(f, "cockpit-child");
+    f.lines(main, [
+      agyUser(0, 0),
+      agyStep(1, 1, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 400, cache_read_tokens: 100, output_tokens: 30, tool_calls: [{ name: "invoke_subagent", id: "sub-1", args: {} }] }),
+      { type: "GENERIC", source: "MODEL", step_index: 2, created_at: moment(2), content: '{"conversationId":"cockpit-child"}' },
+      agyStep(4, 3, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 200, cache_read_tokens: 500, output_tokens: 20, tool_calls: [{ name: "read_file", id: "read-1", args: {} }] }),
+    ]);
+    f.lines(child, [
+      agyUser(2, 0),
+      agyStep(3, 1, { model: "gemini-4-carbon-flash", effort: "low", input_tokens: 80, cache_read_tokens: 20, output_tokens: 10 }),
+    ]);
+    f.write(join(f.records, "eng-1.json"), JSON.stringify({
+      v: 1, framework: "agy", seat: "engineering", permission: "workspace-write",
+      model: "configured-model", effort: "medium", actualModel: "gemini-4-carbon-high", actualEffort: "high",
+      success: true, usage: { input: 1000, cached: 700, output: 60 }, started: moment(5), at: moment(15), exit: 0,
+    }));
+    f.lines(join(f.records, "eng-1.events.jsonl"), [
+      { v: 1, seq: 1, at: Date.parse(moment(6)), kind: "init", agent: "agy", model: "gemini-4-carbon-high" },
+      { v: 1, seq: 2, at: Date.parse(moment(7)), kind: "tool", phase: "start", id: "1", name: "edit_file" },
+      { v: 1, seq: 3, at: Date.parse(moment(7)), kind: "tool", phase: "end", id: "1", name: "edit_file" },
+      { v: 1, seq: 4, at: Date.parse(moment(8)), kind: "cmd", phase: "start", id: "2", name: "run_command" },
+      { v: 1, seq: 5, at: Date.parse(moment(8)), kind: "cmd", phase: "end", id: "2", name: "run_command" },
+      { v: 1, seq: 6, at: Date.parse(moment(9)), kind: "tool", phase: "end", id: "3", name: "read_file" },
+      { v: 1, seq: 7, at: Date.parse(moment(9)), kind: "tool", phase: "end", id: "3", name: "read_file" },
+      { v: 1, seq: 8, at: Date.parse(moment(15)), kind: "turn", usage: { input: 1000, cached: 700, output: 60 } },
+    ]);
+    f.write(join(f.records, "eng-2.json"), JSON.stringify({
+      v: 1, framework: "agy", seat: "engineering", permission: "workspace-write",
+      model: "gemini-4-carbon-high", effort: "high",
+      success: true, usage: { input: 500, cached: 300, output: 40 }, started: moment(12), at: moment(20), exit: 0,
+    }));
+    f.lines(join(f.records, "eng-2.events.jsonl"), [
+      { v: 1, seq: 1, at: Date.parse(moment(18)), kind: "tool", phase: "start", id: "w1", name: "write_file" },
+      { v: 1, seq: 2, at: Date.parse(moment(18)), kind: "tool", phase: "end", id: "w1", name: "write_file" },
+      { v: 1, seq: 3, at: Date.parse(moment(20)), kind: "turn", usage: { input: 500, cached: 300, output: 40 } },
+    ]);
+    f.write(join(f.records, "zero-say.json"), JSON.stringify({
+      v: 1, framework: "claude", seat: "research", permission: "read-only",
+      actualModel: "claude-opus-4-7", actualEffort: "high",
+      success: true, usage: { input: 120, cached: 20, output: 15 }, started: moment(6), at: moment(9), exit: 0,
+    }));
+    f.lines(join(f.records, "zero-say.events.jsonl"), [
+      { v: 1, seq: 1, at: Date.parse(moment(6)), kind: "init", agent: "claude" },
+      { v: 1, seq: 2, at: Date.parse(moment(8)), kind: "say", text: "无需工具直接结论" },
+      { v: 1, seq: 3, at: Date.parse(moment(9)), kind: "turn", usage: { input: 120, cached: 20, output: 15 } },
+    ]);
+    f.write(join(f.records, "turn-only.json"), JSON.stringify({
+      v: 1, framework: "codex", seat: "review", permission: "read-only",
+      actualModel: "gpt-5.4", actualEffort: "xhigh",
+      success: true, usage: { input: 300, cached: 250, output: 25 }, started: moment(10), at: moment(16), exit: 0,
+    }));
+    f.lines(join(f.records, "turn-only.events.jsonl"), [
+      { v: 1, seq: 1, at: Date.parse(moment(10)), kind: "init", agent: "codex" },
+      { v: 1, seq: 2, at: Date.parse(moment(13)), kind: "turn" },
+      { v: 1, seq: 3, at: Date.parse(moment(15)), kind: "turn" },
+      { v: 1, seq: 4, at: Date.parse(moment(16)), kind: "turn" },
+    ]);
+    const cleanResult = f.run([
+      "scorecard", "2",
+      "--session", main,
+      "--record", "eng-1", "--record", "eng-2", "--record", "zero-say", "--record", "turn-only",
+    ]);
+    assert.equal(cleanResult.status, 0, cleanResult.stderr);
+    const cleanCard = JSON.parse(cleanResult.stdout);
+    assert.deepEqual(cleanCard.cockpit.totals, {
+      value: { freshInput: 1330, output: 200, cachedReplay: 1890, input: 3220, turns: 9 },
+      reason: null,
+      complete: true,
+      anomalies: [],
+    });
+    assert.equal(cleanCard.cockpit.totals.value.freshInput + cleanCard.cockpit.totals.value.cachedReplay, cleanCard.cockpit.totals.value.input);
+    for (const seat of cleanCard.cockpit.seats) {
+      assert.equal(seat.usage.value.freshInput + seat.usage.value.cachedReplay, seat.usage.value.input);
+    }
+    assert.deepEqual(cleanCard.cockpit.seats.map((seat: Record<string, unknown>) => ({
+      role: seat.role, framework: seat.framework, model: seat.model, effort: seat.effort,
+      runs: seat.runs, spans: seat.spans, activeMinutes: seat.activeMinutes, medianFirstEditMinutes: seat.medianFirstEditMinutes,
+      usage: seat.usage,
+    })), [
+      {
+        role: "design", framework: "agy", model: "gemini-4-carbon-high", effort: "high",
+        runs: 1, spans: [{ start: moment(0), end: moment(4) }], activeMinutes: 4, medianFirstEditMinutes: null,
+        usage: value({ freshInput: 600, output: 50, cachedReplay: 600, input: 1200, turns: 2 }),
+      },
+      {
+        role: "engineering", framework: "agy", model: "gemini-4-carbon-high", effort: "high",
+        runs: 2, spans: [{ start: moment(5), end: moment(20) }], activeMinutes: 15, medianFirstEditMinutes: 4,
+        usage: value({ freshInput: 500, output: 100, cachedReplay: 1000, input: 1500, turns: 4 }),
+      },
+      {
+        role: "review", framework: "codex", model: "gpt-5.4", effort: "xhigh",
+        runs: 1, spans: [{ start: moment(10), end: moment(16) }], activeMinutes: 6, medianFirstEditMinutes: null,
+        usage: value({ freshInput: 50, output: 25, cachedReplay: 250, input: 300, turns: 3 }),
+      },
+      {
+        role: "research", framework: "claude", model: "claude-opus-4-7", effort: "high",
+        runs: 1, spans: [{ start: moment(6), end: moment(9) }], activeMinutes: 3, medianFirstEditMinutes: null,
+        usage: value({ freshInput: 100, output: 15, cachedReplay: 20, input: 120, turns: 0 }),
+      },
+      {
+        role: "subagent", framework: "agy", model: "gemini-4-carbon-flash", effort: "low",
+        runs: 1, spans: [{ start: moment(2), end: moment(3) }], activeMinutes: 1, medianFirstEditMinutes: null,
+        usage: value({ freshInput: 80, output: 10, cachedReplay: 20, input: 100, turns: 0 }),
+      },
+    ]);
+    f.write(join(f.records, "legacy-only.json"), JSON.stringify({
+      v: 1, framework: "codex", seat: "engineering", permission: "workspace-write",
+      model: "gpt-5.4", effort: "medium",
+      success: true, usage: { input: 90, cached: 40, output: 8 }, started: moment(20), at: moment(22), exit: 0,
+    }));
+    f.write(join(f.records, "broken-eng.json"), JSON.stringify({
+      v: 1, framework: "agy", seat: "engineering", permission: "workspace-write",
+      actualModel: "gemini-4-carbon-high", actualEffort: "high",
+      success: false, usage: null, started: moment(22), at: moment(24), exit: 1,
+    }));
+    const degradedResult = f.run([
+      "scorecard", "2",
+      "--session", main,
+      "--record", "legacy-only", "--record", "broken-eng",
+    ]);
+    assert.equal(degradedResult.status, 0, degradedResult.stderr);
+    const degradedCard = JSON.parse(degradedResult.stdout);
+    assert.equal(degradedCard.cockpit.totals.complete, false);
+    assert.equal(degradedCard.cockpit.totals.value.turns, null);
+    assert.equal(degradedCard.cockpit.totals.value.input, 3310);
+    assert.equal(degradedCard.cockpit.totals.value.freshInput + degradedCard.cockpit.totals.value.cachedReplay, 3310);
+    assert.deepEqual(degradedCard.cockpit.totals.anomalies.map((item: { source: string }) => item.source), ["broken-eng"]);
+    const legacySeat = degradedCard.cockpit.seats.find((seat: { framework: string; role: string }) => seat.role === "engineering" && seat.framework === "codex");
+    assert.equal(legacySeat.usage.value.turns, null);
+    assert.equal(legacySeat.medianFirstEditMinutes, null);
+    const agyEngSeat = degradedCard.cockpit.seats.find((seat: { framework: string; role: string }) => seat.role === "engineering" && seat.framework === "agy");
+    assert.equal(agyEngSeat.runs, 3);
+    assert.equal(agyEngSeat.complete, false);
+    assert.equal(agyEngSeat.anomalies.length, 1);
+    const help = f.run(["scorecard", "--help"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /cockpit/);
+    assert.match(help.stdout, /freshInput/);
+    assert.match(help.stdout, /cachedReplay/);
+    assert.match(help.stdout, /medianFirstEditMinutes/);
+  } finally { f.cleanup(); }
+});
+
+test("cutoffAt 之后启动的子代理即使已在磁盘生成空文件也在入队前跳过", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    const main = agyFile(f, "cutoff-parent");
+    const activeChild = agyFile(f, "cutoff-active-child");
+    const postCutoffEmpty = agyFile(f, "cutoff-empty-child");
+    f.lines(main, [
+      agyUser(0, 0),
+      agyStep(1, 1, { model: "gemini-4-carbon-high", effort: "high", tool_calls: [{ name: "invoke_subagent", args: {} }] }),
+      { type: "GENERIC", source: "MODEL", step_index: 2, created_at: moment(2), content: '{"conversationId":"cutoff-active-child"}' },
+      agyStep(5, 3, { model: "gemini-4-carbon-high", effort: "high" }),
+      agyStep(31, 4, { model: "gemini-4-carbon-high", effort: "high", tool_calls: [{ name: "invoke_subagent", args: { conversationId: "cutoff-empty-child" } }] }),
+    ]);
+    f.lines(activeChild, [agyUser(2, 0), agyStep(3, 1, { model: "gemini-4-carbon-flash", effort: "low" })]);
+    f.write(postCutoffEmpty, "");
+    const result = f.run(["scorecard", "2", "--session", main, "--cutoff-at", moment(30)]);
+    assert.equal(result.status, 0, result.stderr);
+    const card = JSON.parse(result.stdout);
+    assert.deepEqual(card.subagentAnomalies, []);
+    assert.deepEqual(card.subagents.map((item: { session: string }) => item.session), ["agy:cutoff-active-child"]);
+    assert.equal(card.cockpit.totals.complete, true);
+  } finally { f.cleanup(); }
+});
+
+test("统一事件按非空工具调用 ID 唯一计轮，agy 回退日志按复合身份区分续跑同 step_index 步骤", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.write(join(f.records, "same-id-multi.json"), JSON.stringify({
+      v: 1, framework: "agy", seat: "engineering", permission: "workspace-write",
+      actualModel: "model-keyed-single", actualEffort: "high",
+      success: true, usage: { input: 200, cached: 100, output: 20 }, started: moment(0), at: moment(5), exit: 0,
+    }));
+    f.lines(join(f.records, "same-id-multi.events.jsonl"), [
+      { v: 1, seq: 1, at: Date.parse(moment(1)), kind: "tool", phase: "start", id: "call-1", name: "edit_file" },
+      { v: 1, seq: 2, at: Date.parse(moment(1)), kind: "tool", phase: "start", id: "call-1", name: "edit_file" },
+      { v: 1, seq: 3, at: Date.parse(moment(2)), kind: "tool", phase: "progress", id: "call-1", name: "edit_file" },
+      { v: 1, seq: 4, at: Date.parse(moment(3)), kind: "tool", phase: "end", id: "call-1", name: "edit_file" },
+      { v: 1, seq: 5, at: Date.parse(moment(3)), kind: "tool", phase: "end", id: "call-1", name: "edit_file" },
+    ]);
+    f.write(join(f.records, "mixed-unkeyed.json"), JSON.stringify({
+      v: 1, framework: "claude", seat: "research", permission: "read-only",
+      actualModel: "model-mixed-unkeyed", actualEffort: "medium",
+      success: true, usage: { input: 150, cached: 50, output: 10 }, started: moment(0), at: moment(5), exit: 0,
+    }));
+    f.lines(join(f.records, "mixed-unkeyed.events.jsonl"), [
+      { v: 1, seq: 1, at: Date.parse(moment(1)), kind: "cmd", phase: "start", id: "cmd-1", name: "bash" },
+      { v: 1, seq: 2, at: Date.parse(moment(1)), kind: "cmd", phase: "start", id: "cmd-1", name: "bash" },
+      { v: 1, seq: 3, at: Date.parse(moment(2)), kind: "cmd", phase: "end", id: "cmd-1", name: "bash" },
+      { v: 1, seq: 4, at: Date.parse(moment(2)), kind: "tool", phase: "start", id: "", name: "Read" },
+      { v: 1, seq: 5, at: Date.parse(moment(3)), kind: "tool", phase: "start", name: "Grep" },
+      { v: 1, seq: 6, at: Date.parse(moment(3)), kind: "tool", phase: "end", name: "Read" },
+      { v: 1, seq: 7, at: Date.parse(moment(4)), kind: "tool", phase: "progress", name: "Glob" },
+    ]);
+    const resumeTranscript = agyFile(f, "resume-session");
+    f.lines(resumeTranscript, [
+      agyUser(0, 0),
+      {
+        source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1,
+        created_at: "2026-10-31T00:01:00Z",
+        tool_calls: [{ id: "tc-1", name: "read_file", args: { truncated: true } }],
+      },
+      {
+        source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1,
+        created_at: "2026-10-31T00:01:00.000Z",
+        tool_calls: [{ id: "tc-1", name: "read_file", args: { Path: "a.ts" } }],
+      },
+      agyUser(3, 0),
+      {
+        source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1,
+        created_at: "2026-10-31T00:04:00.000Z",
+        tool_calls: [{ id: "tc-1", name: "read_file", args: { Path: "b.ts" } }, { id: "tc-2", name: "edit_file", args: { Path: "b.ts" } }],
+      },
+    ]);
+    f.write(join(f.records, "agy-resume-time.json"), JSON.stringify({
+      v: 1, framework: "agy", seat: "engineering", permission: "workspace-write",
+      sessionId: "resume-session", actualModel: "model-resume-time", actualEffort: "high",
+      success: true, usage: { input: 300, cached: 200, output: 30 }, started: moment(0), at: moment(6), exit: 0,
+    }));
+    f.write(join(f.records, "agy-resume-calls.json"), JSON.stringify({
+      v: 1, framework: "agy", seat: "review", permission: "read-only",
+      actualModel: "model-resume-calls", actualEffort: "high",
+      success: true, usage: { input: 240, cached: 120, output: 24 }, started: moment(0), at: moment(6), exit: 0,
+    }));
+    f.lines(join(f.records, "agy-resume-calls.log"), [
+      { source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1, created_at: moment(2), tool_calls: [{ id: "c1", name: "read_file" }] },
+      { source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1, created_at: moment(2), tool_calls: [{ id: "c2", name: "read_file" }, { id: "c3", name: "run_command" }] },
+      { source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file" }] },
+      { source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file" }] },
+    ]);
+    const result = f.run([
+      "scorecard", "2",
+      "--record", "same-id-multi",
+      "--record", "mixed-unkeyed",
+      "--record", "agy-resume-time",
+      "--record", "agy-resume-calls",
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const card = JSON.parse(result.stdout);
+    const turnsByModel = new Map(card.cockpit.seats.map((seat: { model: string; usage: { value: { turns: number } } }) => [seat.model, seat.usage.value.turns]));
+    assert.equal(turnsByModel.get("model-keyed-single"), 1);
+    assert.equal(turnsByModel.get("model-mixed-unkeyed"), 4);
+    assert.equal(turnsByModel.get("model-resume-time"), 3);
+    assert.equal(turnsByModel.get("model-resume-calls"), 5);
+    assert.equal(card.cockpit.totals.value.turns, 13);
+  } finally { f.cleanup(); }
+});
+
+test("多 --session 不同角色主会话各自保留 mainSessions 与 cockpit.seats 的活跃时段与分钟，互不混同", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.write(join(f.records, "review-spec-2-1.json"), JSON.stringify({
+      version: 1, spec: 2, framework: "claude", actualModel: "claude-sonnet-4-6", actualEffort: "medium",
+      durationMs: 180000, turns: 4,
+      usage: { input_tokens: 90, cache_read_input_tokens: 30, cache_creation_input_tokens: 0, output_tokens: 12 },
+    }));
+    const claudeMain = join(f.temporary, "design-claude.jsonl");
+    f.lines(claudeMain, [
+      { type: "user", uuid: "c-u0", sessionId: "lead-claude", timestamp: moment(0), origin: { kind: "human" }, message: { role: "user", content: "起草方案" } },
+      {
+        type: "assistant", uuid: "c-a6", sessionId: "lead-claude", timestamp: moment(6), effort: "high",
+        message: { id: "c-a6", model: "claude-opus-4-7", content: [{ type: "text", text: "请确认边界" }], usage: { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 10 } },
+      },
+      { type: "user", uuid: "c-u20", sessionId: "lead-claude", timestamp: moment(20), origin: { kind: "human" }, message: { role: "user", content: "确认通过" } },
+      {
+        type: "assistant", uuid: "c-a25", sessionId: "lead-claude", timestamp: moment(25), effort: "high",
+        message: { id: "c-a25", model: "claude-opus-4-7", content: [{ type: "tool_use", id: "c-tool-1", name: "Read" }], usage: { input_tokens: 80, cache_read_input_tokens: 30, output_tokens: 15 } },
+      },
+    ]);
+    const agyMain = agyFile(f, "lead-agy");
+    f.lines(agyMain, [
+      agyUser(3, 0),
+      agyStep(10, 1, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 200, cache_read_tokens: 50, output_tokens: 20, tool_calls: [{ id: "a-tool-1", name: "read_file", args: {} }] }),
+    ]);
+    const result = f.run(["scorecard", "2", "--session", claudeMain, "--session", agyMain]);
+    assert.equal(result.status, 0, result.stderr);
+    const card = JSON.parse(result.stdout);
+    assert.deepEqual(card.time.designLead.value, {
+      spans: [{ start: moment(0), end: moment(10) }, { start: moment(20), end: moment(25) }],
+      minutes: 15,
+    });
+    assert.deepEqual(card.mainSessions.map((item: Record<string, unknown>) => ({
+      session: item.session, framework: item.framework, actualModel: item.actualModel, actualEffort: item.actualEffort, spans: item.spans,
+    })), [
+      {
+        session: "agy:lead-agy", framework: "agy", actualModel: "gemini-4-carbon-high", actualEffort: "high",
+        spans: [{ start: moment(3), end: moment(10) }],
+      },
+      {
+        session: "claude:lead-claude", framework: "claude", actualModel: "claude-opus-4-7", actualEffort: "high",
+        spans: [{ start: moment(0), end: moment(6) }, { start: moment(20), end: moment(25) }],
+      },
+    ]);
+    const designSeats = card.cockpit.seats.filter((seat: { seat: string }) => seat.seat === "design");
+    assert.equal(designSeats.length, 2);
+    assert.deepEqual(designSeats.map((seat: Record<string, unknown>) => ({
+      seat: seat.seat, framework: seat.framework, model: seat.model, effort: seat.effort,
+      runs: seat.runs, spans: seat.spans, activeMinutes: seat.activeMinutes,
+    })), [
+      {
+        seat: "design", framework: "agy", model: "gemini-4-carbon-high", effort: "high",
+        runs: 1, spans: [{ start: moment(3), end: moment(10) }], activeMinutes: 7,
+      },
+      {
+        seat: "design", framework: "claude", model: "claude-opus-4-7", effort: "high",
+        runs: 1, spans: [{ start: moment(0), end: moment(6) }, { start: moment(20), end: moment(25) }], activeMinutes: 11,
+      },
+    ]);
+    const specReviewSeat = card.cockpit.seats.find((seat: { seat: string }) => seat.seat === "spec-review");
+    assert.deepEqual(specReviewSeat.spans, []);
+    assert.equal(specReviewSeat.activeMinutes, 3);
+    const agyFollowup = agyFile(f, "lead-agy-2");
+    f.lines(agyFollowup, [
+      agyUser(8, 0),
+      agyStep(14, 1, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 120, cache_read_tokens: 40, output_tokens: 10 }),
+    ]);
+    const mergedSameTuple = JSON.parse(f.run(["scorecard", "2", "--session", claudeMain, "--session", agyMain, "--session", agyFollowup]).stdout);
+    assert.equal(mergedSameTuple.mainSessions.length, 3);
+    const mergedDesign = mergedSameTuple.cockpit.seats.filter((seat: { seat: string }) => seat.seat === "design");
+    assert.equal(mergedDesign.length, 2);
+    assert.deepEqual(mergedDesign[0].spans, [{ start: moment(3), end: moment(14) }]);
+    assert.equal(mergedDesign[0].activeMinutes, 11);
+    assert.equal(mergedDesign[0].runs, 2);
+    assert.deepEqual(mergedDesign[1].spans, [{ start: moment(0), end: moment(6) }, { start: moment(20), end: moment(25) }]);
+    assert.equal(mergedDesign[1].activeMinutes, 11);
+    const outOfWindowMain = JSON.parse(f.run(["scorecard", "2", "--session", claudeMain, "--started-at", moment(30), "--cutoff-at", moment(35)]).stdout);
+    assert.equal(outOfWindowMain.mainSessions[0].spans, null);
+    const help = f.run(["scorecard", "--help"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /cockpit\.seats[\s\S]*spans/);
+    assert.match(help.stdout, /cockpit\.activeMinutes/);
+    assert.match(help.stdout, /cockpit\.wallSpanMinutes/);
+    assert.match(help.stdout, /cockpit\.tickets/);
+  } finally { f.cleanup(); }
+});
+
+test("cockpit 工作时间（重叠只算一次）、日历跨度与工单一次通过/返工口径：重派、返工、跨席位交接与未知分类", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.write(join(f.temporary, "sub-issues.json"), JSON.stringify([5, 6, 7, 8, 9].map((number) => ({ number }))));
+    const main = agyFile(f, "tickets-main");
+    f.lines(main, [
+      agyUser(0, 0),
+      agyStep(8, 1, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 100, cache_read_tokens: 20, output_tokens: 10 }),
+      agyStep(12, 2, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 200, cache_read_tokens: 50, output_tokens: 20 }),
+      agyUser(32, 3),
+      agyStep(40, 4, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 200, cache_read_tokens: 100, output_tokens: 20 }),
+      agyUser(100, 5),
+      agyStep(110, 6, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 200, cache_read_tokens: 100, output_tokens: 20 }),
+    ]);
+    f.lines(join(f.records, "verification.jsonl"), [
+      { ...f.ledger[1], branch: "spec/2", startedAt: moment(115), finishedAt: moment(120), queuedMinutes: 0, verification: { startedAt: moment(115), finishedAt: moment(120), exitCode: 0 } },
+    ]);
+    const writeEng = (name: string, fw: string, model: string, start: number, end: number, exit: number, extra: Record<string, unknown> = {}) => {
+      f.write(join(f.records, `${name}.json`), JSON.stringify({
+        v: 1, framework: fw, seat: "engineering", permission: "workspace-write",
+        actualModel: model, actualEffort: "high", success: exit === 0,
+        usage: { input: 100, cached: 40, output: 10 }, started: moment(start), at: moment(end), exit, ...extra,
+      }));
+    };
+    writeEng("gh-5", "codex", "gpt-5.4", 2, 10, 0);
+    writeEng("gh-6", "codex", "gpt-5.4", 11, 15, 0);
+    const gh6Follow = agyFile(f, "gh-6-follow");
+    f.lines(gh6Follow, [
+      { source: "USER_EXPLICIT", type: "USER_INPUT", step_index: 0, created_at: moment(16), content: "这是原地续做：补充边界测试" },
+      agyStep(18, 1, { model: "gemini-4-carbon-high", effort: "high" }),
+    ]);
+    writeEng("gh-6-2", "agy", "gemini-4-carbon-high", 16, 20, 0, { conversationId: "gh-6-follow" });
+    writeEng("gh-7", "agy", "gemini-4-carbon-high", 22, 26, 0);
+    const gh7Rework = agyFile(f, "gh-7-rework");
+    f.lines(gh7Rework, [
+      { source: "USER_EXPLICIT", type: "USER_INPUT", step_index: 0, created_at: moment(27), content: "前导说明\n这是返工派发：修 review 意见" },
+      agyStep(29, 1, { model: "gemini-4-carbon-high", effort: "high" }),
+    ]);
+    writeEng("gh-7-2", "agy", "gemini-4-carbon-high", 27, 30, 0, { conversationId: "gh-7-rework" });
+    writeEng("gh-8", "codex", "gpt-5.4", 33, 35, 1);
+    const gh8PiDir = join(f.records, "gh-8-2.pi-sessions");
+    mkdirSync(gh8PiDir, { recursive: true });
+    f.lines(join(gh8PiDir, "session.jsonl"), [
+      { type: "session", id: "pi-rework", timestamp: moment(36) },
+      { type: "message", id: "u1", timestamp: moment(36), message: { role: "user", content: [{ type: "text", text: "这是返工派发：修复失败用例" }] } },
+    ]);
+    writeEng("gh-8-2", "pi", "glm-5", 36, 42, 0);
+    writeEng("gh-9", "codex", "gpt-5.4", 43, 45, 1);
+    writeEng("gh-9-2", "codex", "gpt-5.4", 46, 50, 0);
+
+    const res = f.run(["scorecard", "2", "--session", main]);
+    assert.equal(res.status, 0, res.stderr);
+    const card = JSON.parse(res.stdout);
+    assert.equal(card.cockpit.activeMinutes.value, 57);
+    assert.equal(card.cockpit.activeMinutes.complete, true);
+    assert.equal(card.cockpit.wallSpanMinutes.value, 120);
+    assert.equal(card.cockpit.wallSpanMinutes.complete, true);
+    assert.equal(card.dispatches.value.find((d: { record: string }) => d.record === "gh-6-2").category.value, "续做");
+    assert.equal(card.dispatches.value.find((d: { record: string }) => d.record === "gh-7-2").category.value, "返工");
+    assert.equal(card.dispatches.value.find((d: { record: string }) => d.record === "gh-8-2").category.value, "返工");
+    assert.equal(card.dispatches.value.find((d: { record: string }) => d.record === "gh-9-2").category.value, null);
+    assert.deepEqual(card.cockpit.tickets.value, {
+      total: 5,
+      firstPass: 1,
+      rework: 2,
+      redispatch: 2,
+      interrupted: 1,
+      dispatches: 9,
+      reworkDispatches: 2,
+    });
+    assert.equal(card.cockpit.tickets.complete, false);
+    assert.deepEqual(card.cockpit.tickets.anomalies.map((a: { source: string }) => a.source), ["gh-9-2"]);
+    const codexSeat = card.cockpit.seats.find((s: { framework: string; role: string }) => s.role === "engineering" && s.framework === "codex");
+    const agySeat = card.cockpit.seats.find((s: { framework: string; role: string }) => s.role === "engineering" && s.framework === "agy");
+    const piSeat = card.cockpit.seats.find((s: { framework: string; role: string }) => s.role === "engineering" && s.framework === "pi");
+    assert.deepEqual(codexSeat.tickets.value, {
+      total: 4,
+      firstPass: 1,
+      rework: 0,
+      redispatch: 1,
+      interrupted: 1,
+      dispatches: 5,
+      reworkDispatches: 0,
+    });
+    assert.equal(codexSeat.tickets.complete, false);
+    assert.deepEqual(codexSeat.tickets.anomalies.map((a: { source: string }) => a.source), ["gh-9-2"]);
+    assert.equal(codexSeat.complete, false);
+    assert.ok(codexSeat.anomalies.some((a: { source: string }) => a.source === "gh-9-2"));
+    assert.deepEqual(agySeat.tickets.value, {
+      total: 2,
+      firstPass: 0,
+      rework: 1,
+      redispatch: 1,
+      interrupted: 0,
+      dispatches: 3,
+      reworkDispatches: 1,
+    });
+    assert.equal(agySeat.tickets.complete, true);
+    assert.deepEqual(agySeat.tickets.anomalies, []);
+    assert.deepEqual(piSeat.tickets.value, {
+      total: 1,
+      firstPass: 0,
+      rework: 1,
+      redispatch: 0,
+      interrupted: 0,
+      dispatches: 1,
+      reworkDispatches: 1,
+    });
+    assert.equal(piSeat.tickets.complete, true);
+    assert.deepEqual(piSeat.tickets.anomalies, []);
+  } finally { f.cleanup(); }
+});
+
+test("cockpit 边界场景：中断派发、零派发与全缺失均按实返回并写原因", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.write(join(f.records, "gh-5.progress.log"), "=== gh-5 开始：2026/10/31 00:00:00 ===\n执行中突然中断\n");
+    const interruptedCard = JSON.parse(f.run(["scorecard", "2"]).stdout);
+    assert.equal(interruptedCard.cockpit.activeMinutes.value, null);
+    assert.match(interruptedCard.cockpit.activeMinutes.reason, /缺失|不完整|结束|未提供/);
+    assert.equal(interruptedCard.cockpit.wallSpanMinutes.value, null);
+    assert.deepEqual(interruptedCard.cockpit.tickets.value, {
+      total: 1,
+      firstPass: 0,
+      rework: 0,
+      redispatch: 0,
+      interrupted: 1,
+      dispatches: 1,
+      reworkDispatches: 0,
+    });
+    assert.equal(interruptedCard.cockpit.tickets.complete, false);
+    assert.equal(interruptedCard.cockpit.tickets.anomalies[0].source, "gh-5");
+
+    clearSources(f);
+    const missingCard = JSON.parse(f.run(["scorecard", "2"]).stdout);
+    assert.equal(missingCard.cockpit.activeMinutes.value, null);
+    assert.match(missingCard.cockpit.activeMinutes.reason, /未提供|缺少/);
+    assert.equal(missingCard.cockpit.wallSpanMinutes.value, null);
+    assert.equal(missingCard.cockpit.tickets.value, null);
+    assert.match(missingCard.cockpit.tickets.reason, /缺少本 spec 派发记录/);
+
+    const main = agyFile(f, "zero-main");
+    f.lines(main, [agyUser(0, 0)]);
+    f.lines(join(f.records, "verification.jsonl"), []);
+    const zeroOneEvent = JSON.parse(f.run(["scorecard", "2", "--session", main]).stdout);
+    assert.equal(zeroOneEvent.cockpit.activeMinutes.value, 0);
+    assert.equal(zeroOneEvent.cockpit.wallSpanMinutes.value, 0);
+    assert.equal(zeroOneEvent.cockpit.activeMinutes.complete, true);
+    assert.deepEqual(zeroOneEvent.cockpit.tickets, {
+      value: { total: 0, firstPass: 0, rework: 0, redispatch: 0, interrupted: 0, dispatches: 0, reworkDispatches: 0 },
+      reason: null,
+      complete: true,
+      anomalies: [],
+    });
+
+    f.lines(main, [
+      agyUser(0, 0),
+      agyStep(6, 1, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 100, cache_read_tokens: 20, output_tokens: 10 }),
+    ]);
+    const zeroMultiEvent = JSON.parse(f.run(["scorecard", "2", "--session", main]).stdout);
+    assert.equal(zeroMultiEvent.cockpit.activeMinutes.value, 6);
+    assert.equal(zeroMultiEvent.cockpit.wallSpanMinutes.value, 6);
+    assert.equal(zeroMultiEvent.cockpit.tickets.value.total, 0);
+  } finally { f.cleanup(); }
+});
+
+test("cockpit 未知分类单次与续做派发在全局与角色口径一致，且首派非首次不计一次通过", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.write(join(f.temporary, "sub-issues.json"), JSON.stringify([10, 11, 12].map((number) => ({ number }))));
+    const writeEng = (name: string, fw: string, model: string, start: number, end: number, exit: number, extra: Record<string, unknown> = {}) => {
+      f.write(join(f.records, `${name}.json`), JSON.stringify({
+        v: 1, framework: fw, seat: "engineering", permission: "workspace-write",
+        actualModel: model, actualEffort: "high", success: exit === 0,
+        usage: { input: 100, cached: 40, output: 10 }, started: moment(start), at: moment(end), exit, ...extra,
+      }));
+    };
+    writeEng("gh-10-2", "agy", "gemini-4-carbon-high", 0, 5, 0);
+    const gh11Follow = agyFile(f, "gh-11-follow");
+    f.lines(gh11Follow, [
+      { source: "USER_EXPLICIT", type: "USER_INPUT", step_index: 0, created_at: moment(6), content: "这是原地续做：补充边界校验" },
+      agyStep(8, 1, { model: "gemini-4-carbon-high", effort: "high" }),
+    ]);
+    writeEng("gh-11-2", "agy", "gemini-4-carbon-high", 6, 10, 0, { conversationId: "gh-11-follow" });
+    writeEng("gh-12", "pi", "glm-5", 11, 15, 0);
+    writeEng("gh-12-2", "pi", "glm-5", 16, 20, 0);
+
+    const card = JSON.parse(f.run(["scorecard", "2"]).stdout);
+    assert.deepEqual(card.cockpit.tickets.value, {
+      total: 3,
+      firstPass: 0,
+      rework: 0,
+      redispatch: 1,
+      interrupted: 2,
+      dispatches: 4,
+      reworkDispatches: 0,
+    });
+    assert.equal(card.cockpit.tickets.complete, false);
+    assert.deepEqual(card.cockpit.tickets.anomalies.map((a: { source: string }) => a.source), ["gh-10-2", "gh-12-2"]);
+    const agySeat = card.cockpit.seats.find((s: { framework: string; role: string }) => s.role === "engineering" && s.framework === "agy");
+    const piSeat = card.cockpit.seats.find((s: { framework: string; role: string }) => s.role === "engineering" && s.framework === "pi");
+    assert.deepEqual(agySeat.tickets, {
+      value: { total: 2, firstPass: 0, rework: 0, redispatch: 0, interrupted: 1, dispatches: 2, reworkDispatches: 0 },
+      reason: null,
+      complete: false,
+      anomalies: card.cockpit.tickets.anomalies.filter((a: { source: string }) => a.source === "gh-10-2"),
+    });
+    assert.equal(agySeat.complete, false);
+    assert.deepEqual(agySeat.anomalies.map((a: { source: string }) => a.source), ["gh-10-2"]);
+    assert.deepEqual(piSeat.tickets, {
+      value: { total: 1, firstPass: 0, rework: 0, redispatch: 1, interrupted: 1, dispatches: 2, reworkDispatches: 0 },
+      reason: null,
+      complete: false,
+      anomalies: card.cockpit.tickets.anomalies.filter((a: { source: string }) => a.source === "gh-12-2"),
+    });
+    assert.equal(piSeat.complete, false);
+    assert.deepEqual(piSeat.anomalies.map((a: { source: string }) => a.source), ["gh-12-2"]);
+  } finally { f.cleanup(); }
+});
+
+test("cockpit 他分支验证台账无有效时段时工作时间为 null；派发前审查未并入写入工作时间原因与异常", () => {
+  const f = fixture();
+  try {
+    clearSources(f);
+    f.lines(join(f.records, "verification.jsonl"), [
+      { ...f.ledger[3], branch: "ticket/99" },
+    ]);
+    f.write(join(f.records, "gh-5.progress.log"), "=== gh-5 开始：2026/10/31 00:00:00 ===\n执行中中断\n");
+    f.write(join(f.records, "review-spec-2-1.json"), JSON.stringify({
+      version: 1, spec: 2, framework: "claude", actualModel: "claude-sonnet-4-6",
+      durationMs: 180000, turns: 2,
+      usage: { input_tokens: 50, cache_read_input_tokens: 10, cache_creation_input_tokens: 0, output_tokens: 8 },
+    }));
+    const nullActiveCard = JSON.parse(f.run(["scorecard", "2"]).stdout);
+    assert.equal(nullActiveCard.cockpit.activeMinutes.value, null);
+    assert.match(nullActiveCard.cockpit.activeMinutes.reason, /派发前审查/);
+    assert.match(nullActiveCard.cockpit.activeMinutes.reason, /3 分钟/);
+    assert.equal(nullActiveCard.cockpit.activeMinutes.complete, false);
+    assert.ok(nullActiveCard.cockpit.activeMinutes.anomalies.some((a: { source: string; reason: string }) => a.source === "review-spec-2-1" && /派发前审查/.test(a.reason)));
+
+    clearSources(f);
+    f.lines(join(f.records, "verification.jsonl"), [
+      { ...f.ledger[3], branch: "ticket/99" },
+    ]);
+    const emptyOtherBranchOnly = JSON.parse(f.run(["scorecard", "2"]).stdout);
+    assert.equal(emptyOtherBranchOnly.cockpit.activeMinutes.value, null);
+
+    const main = agyFile(f, "partial-main");
+    f.lines(main, [
+      agyUser(0, 0),
+      agyStep(6, 1, { model: "gemini-4-carbon-high", effort: "high", input_tokens: 100, cache_read_tokens: 20, output_tokens: 10 }),
+    ]);
+    f.write(join(f.records, "review-spec-2-1.json"), JSON.stringify({
+      version: 1, spec: 2, framework: "claude", actualModel: "claude-sonnet-4-6",
+      durationMs: 180000, turns: 2,
+      usage: { input_tokens: 50, cache_read_input_tokens: 10, cache_creation_input_tokens: 0, output_tokens: 8 },
+    }));
+    const partialActiveCard = JSON.parse(f.run(["scorecard", "2", "--session", main]).stdout);
+    assert.equal(partialActiveCard.cockpit.activeMinutes.value, 6);
+    assert.equal(partialActiveCard.cockpit.activeMinutes.complete, false);
+    assert.ok(partialActiveCard.cockpit.activeMinutes.anomalies.some((a: { source: string; reason: string }) => a.source === "review-spec-2-1" && /派发前审查/.test(a.reason)));
   } finally { f.cleanup(); }
 });
