@@ -560,7 +560,7 @@ test("真实 node:test 的 spec 和 TAP 报告只提取 login；单独的应用�
   } finally { f.cleanup(); }
 });
 
-test("pytest 摘要跨过 PathJX 的三行跳过、并行输出和其他报告，到自己的结束行截止", () => {
+test("pytest 摘要跨过三行跳过、并行输出和其他报告，到自己的结束行截止", () => {
   const f = fixture();
   try {
     const report = [

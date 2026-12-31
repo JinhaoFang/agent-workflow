@@ -159,7 +159,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
    "number": 13,
    "state": "已合并"
   },
-  "result": "方法层收拢成五条思路，测试分层、验证台账、评分表和按六点重做的汇报模板已落地，10 张工单全部关闭，本机 CI 416 项通过。必读说明的体量没有变少（50,495 → 50,908 字节）。PR #13 已合并，打了 workflow-v4 tag，三个仓库 10-31 已切换（video-studio#113、design-system#88、PathJX-01#244）。",
+  "result": "方法层收拢成五条思路，测试分层、验证台账、评分表和按六点重做的汇报模板已落地，10 张工单全部关闭，本机 CI 416 项通过。必读说明的体量没有变少（50,495 → 50,908 字节）。PR #13 已合并，打了 workflow-v4 tag，三个仓库 10-31 已切换（video-studio#113、design-system#88、仓库甲#244）。",
   "delivered": [
    {
     "what": "五条思路",
@@ -213,11 +213,11 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
     "meaning": "从正文移走的参数（中断后续做、watch）在 --help 里找得到。"
    },
    {
-    "what": "PathJX #233 推算",
+    "what": "仓库甲 #233 推算",
     "tickets": [
      10
     ],
-    "meaning": "测试分层的事前估计，PathJX 升级后用评分表实测对照。"
+    "meaning": "测试分层的事前估计，仓库甲升级后用评分表实测对照。"
    }
   ],
   "goals": [
@@ -323,7 +323,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
     "target": 0
    },
    {
-    "name": "完整验证次数（PathJX #233 按 v4 推算）",
+    "name": "完整验证次数（仓库甲 #233 按 v4 推算）",
     "unit": "次",
     "before": 18,
     "after": 16,
@@ -367,7 +367,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
    {
     "kind": "动手",
     "what": "产品线那台机器重装 workflow-v4 并运行 doctor",
-    "why": "三个仓库已切换，这台机器都装好了、doctor 全部通过；那台机器不重装会照旧按 v3.1 跑，也不报错。在 PathJX 根目录运行 npx -y skills add JinhaoFang/agent-workflow#workflow-v4 --skill run-spec --skill setup-run-spec -a claude-code -y，再运行 node .claude/skills/run-spec/scripts/tickets.ts doctor。"
+    "why": "三个仓库已切换，这台机器都装好了、doctor 全部通过；那台机器不重装会照旧按 v3.1 跑，也不报错。在仓库甲根目录运行 npx -y skills add JinhaoFang/agent-workflow#workflow-v4 --skill run-spec --skill setup-run-spec -a claude-code -y，再运行 node .claude/skills/run-spec/scripts/tickets.ts doctor。"
    }
   ],
   "evidence": [
@@ -419,7 +419,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
     "level": "warning",
     "what": "测试分层还没在真实 spec 上检验",
     "impact": "11–16 次是推算；本 spec 自己改的主要是脚本，几乎每张工单都要跑完整验证，看不出分层的效果。",
-    "next": "PathJX 已升级（PathJX-01#244），看它下一个 spec 的评分表（目标核对第 6 项）。"
+    "next": "仓库甲已升级（仓库甲#244），看它下一个 spec 的评分表（目标核对第 6 项）。"
    },
    {
     "level": "warning",

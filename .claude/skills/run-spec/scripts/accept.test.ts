@@ -15,6 +15,7 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  truncateSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -365,4 +366,18 @@ test("accept prefers normalized built-in usage and preserves unknown usage witho
     if (usage) assert.match(result.stdout, /用时 0.3 分钟，输入 120（其中缓存 50），输出 30 tokens/);
     else assert.match(result.stdout, /输入 未知（其中缓存 未知），输出 未知 tokens；不完整/);
   }
+});
+
+test("有派发摘要时不读日志，日志超过单个字符串的上限也能验收", (t) => {
+  const f = fixture(t);
+  const directory = join(f.root, ".codex-runs");
+  mkdirSync(directory);
+  writeFileSync(join(directory, "gh-4.progress.log"), "=== pi 结束：exit=0，用时 135 分钟，汇报在 /report.md ===\n");
+  writeFileSync(join(directory, "gh-4.json"), JSON.stringify({ v: 1, framework: "pi", success: true, usage: { input: 120, cached: 50, output: 30 } }));
+  const log = join(directory, "gh-4.log");
+  writeFileSync(log, "");
+  truncateSync(log, 700 * 1024 * 1024);
+  const result = f.run("只读验收", { args: ["--no-commits", "--dry-run"] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /用时 135 分钟，输入 120（其中缓存 50），输出 30 tokens/);
 });

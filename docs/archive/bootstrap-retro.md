@@ -1,6 +1,6 @@
 # 建仓过程复盘
 
-从 2026-10-11 16:18 用 `npx create-video` 建仓，到 19:38 把彩排交给新会话为止：人和 agent 是怎样一起把这个仓库搭起来的，哪些做法起了作用，哪些付了代价，建仓时的安排后来经受了怎样的检验。可复用的开局做法整理在 `docs/workflow/bootstrap.md`。
+从 2026-10-11 16:18 用 `npx create-video` 建仓，到 19:38 把彩排交给新会话为止：人和 agent 是怎样一起把这个仓库搭起来的，哪些做法起了作用，哪些付了代价，建仓时的安排后来经受了怎样的检验。可复用的开局做法整理在 `docs/archive/bootstrap.md`。
 
 写于 2026-10-12，设计负责人。时间都是本地时间（UTC+8）。可视化版本见 `bootstrap-retro.html`，内容以本文为准。
 
@@ -151,7 +151,7 @@ agent 先 `git grep` 找出旧写法散落的所有位置，规则只留 `AGENTS
 
 1. **拆解占了一半以上的调用，也决定了后面每次调用的成本。** 拆解阶段的上下文主要是图片和长输出，对齐和落地并不需要它们，却每次都要重读。落地阶段平均每次调用读 40 万缓存 token。
 2. **讨论很便宜。** 第 2、3、4、6、7、8 段合计约 15 分钟、40 次调用，定下了几乎所有关键决定。
-3. **用户换会话的判断是对的。** 18:47 用户决定彩排换干净会话时，上下文已经 36 万。彩排会话后来又涨到约 47 万，复盘时得出同样的结论：`/to-tickets` 之后开新会话执行 spec（见 `docs/research/rehearsal-findings.md`「复盘中的新发现」第 1 条）。
+3. **用户换会话的判断是对的。** 18:47 用户决定彩排换干净会话时，上下文已经 36 万。彩排会话后来又涨到约 47 万，复盘时得出同样的结论：`/to-tickets` 之后开新会话执行 spec（见 `docs/archive/rehearsal-findings.md`「复盘中的新发现」第 1 条）。
 
 建仓期间 Codex 共运行 6 次，都很小：用户自己的测试 5 次（其中一次中途没有结果），冒烟测试 1 次（输入 93,795，其中缓存 85,376，输出 1,383）。
 
@@ -211,7 +211,7 @@ agent 先 `git grep` 找出旧写法散落的所有位置，规则只留 `AGENTS
 
 ## 5. 建仓时的安排后来怎样了
 
-依据：`docs/research/rehearsal-findings.md`、两份 spec 汇报、`2433849` 到现在的 git 差异、会话 2～4 里用户的原话。
+依据：`docs/archive/rehearsal-findings.md`、两份 spec 汇报、`2433849` 到现在的 git 差异、会话 2～4 里用户的原话。
 
 ### 保留下来的
 
@@ -290,11 +290,11 @@ Matt、DispatchDock、Remotion 三套技能都没有提到路线图。最接近�
 
 ## 8. 换一个仓库怎么开局
 
-按上面的经验整理成了 `docs/workflow/bootstrap.md`：人在开口前要准备什么、agent 第一件事先探查环境、拆解参考放在会话之外、对齐要定哪些事、落地和冒烟测试怎么做、怎样写路线图并交接给彩排。清单里标出了哪些步骤适合交给路线图上的迁移初始化技能（`setup-run-spec`），作为那份 spec 的输入。
+按上面的经验整理成了 `docs/archive/bootstrap.md`：人在开口前要准备什么、agent 第一件事先探查环境、拆解参考放在会话之外、对齐要定哪些事、落地和冒烟测试怎么做、怎样写路线图并交接给彩排。清单里标出了哪些步骤适合交给路线图上的迁移初始化技能（`setup-run-spec`），作为那份 spec 的输入。
 
 ## 材料
 
 - 会话 1 的原始记录：`~/.claude/projects/-root-project-my-video/8bd20963-….jsonl`。本机整理稿在 `out/retro/bootstrap/`，不进 git。
 - Codex：`~/.codex/sessions/2026/10/11/` 下 16:49～18:58 的 6 个记录。
 - 会话外的操作：git 提交、`.agents/skills/` 和 `references/` 的文件时间、`setup` 生成文件的创建时间和属主、shell 历史。
-- 会话 2～4：`docs/research/rehearsal-findings.md`、`docs/reports/spec-1-guardrails.md`、`docs/reports/spec-17-run-spec.html`，以及会话里用户的原话。
+- 会话 2～4：`docs/archive/rehearsal-findings.md`、`docs/reports/spec-1-guardrails.md`、`docs/reports/spec-17-run-spec.html`，以及会话里用户的原话。

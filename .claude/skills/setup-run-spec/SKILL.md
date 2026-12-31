@@ -39,7 +39,8 @@ disable-model-invocation: true
 
 前提缺了就停下，给出补齐的办法；用户同意后可以代为运行安装命令：
 
-- **Matt 的技能没装**：`npx skills add mattpocock/skills`，交互选择要装的技能。装好以后，`/setup-matt-pocock-skills` 只能由用户手动运行，工单选 GitHub。提醒用户运行，跑完再继续。
+- **Matt 的技能没装**：按 https://github.com/JinhaoFang/agent-workflow#install 的第一条命令装。不写技能名和 `-a` 时会装上全部技能，还可能装不进 Claude Code。
+- **没有 `docs/agents/issue-tracker.md`**：`/setup-matt-pocock-skills` 还没跑过，它只能由用户手动运行，工单选 GitHub。提醒用户运行，跑完再继续。
 
 完成标准：用户确认了步骤，前提齐全。
 

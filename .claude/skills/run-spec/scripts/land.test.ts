@@ -1192,6 +1192,26 @@ test("land retains cloned repositories, empty directories and unusual paths, and
   }
 });
 
+test("忽略规则写到子目录、上层目录里没有被跟踪的文件时，每个文件只搬一次", () => {
+  const f = fixture();
+  try {
+    dispatchInstallation(f);
+    f.commit(".gitignore", `${readFileSync(join(f.worktree, ".gitignore"), "utf8")}public/episodes/\n`, f.worktree);
+    const media = join(f.worktree, "public/episodes/one");
+    mkdirSync(media, { recursive: true });
+    for (const name of ["events.json", "mix.wav", "plate.png"]) writeFileSync(join(media, name), name);
+    const result = f.run(["21"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /"public"：3 个文件/);
+    const kept = `${f.root}.worktrees/.kept/21`;
+    for (const name of ["events.json", "mix.wav", "plate.png"])
+      assert.equal(readFileSync(join(kept, "public/episodes/one", name), "utf8"), name);
+    assert.deepEqual(readdirSync(kept).filter((name) => name.startsWith(".previous")), []);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("land rebases, installs quietly, verifies, fast-forwards, pushes local origin and copies records/QA before deletion", () => {
   const f = fixture();
   try {

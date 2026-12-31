@@ -421,13 +421,13 @@ if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const
     });
     await t.test("#406 旧验收有真实数据但没有试跑记录，不下没走过的结论", async () => {
       const accepted = issue(421, "", true);
-      accepted.title = "用 HiESD 走完整条线，验收 P1A";
-      accepted.comments.nodes.push({ body: "## 验收：通过\n- 验证：- 全程在网页完成，没有改数据库。按 `datasets/hiesd/splits/v1/` 划分，93 张切片、43 位患者；冻结 80 张，训练 31 位 64 张，测试 10 位 16 张。" });
+      accepted.title = "用真实数据走完整条线，验收第一阶段";
+      accepted.comments.nodes.push({ body: "## 验收：通过\n- 验证：- 全程在网页完成，没有改数据库。按 `data/example/` 划分，50 份样本、20 组。" });
       save(join(roots[1], "github.json"), { spec, body: "", children: [accepted] });
       appendFileSync(codex, event("event_msg", { type: "task_complete", last_agent_message: "已完成。" }));
       await page(bid);
       const { app, drawer } = await render(false, bid, "421");
-      assert.match(drawer.innerHTML, /93 张切片/);
+      assert.match(drawer.innerHTML, /50 份样本/);
       assert.match(app.innerHTML, /没有找到试跑记录/);
       assert.doesNotMatch(app.innerHTML, /还没有用真实数据走过|真实数据还没走通/);
     });
