@@ -3,7 +3,7 @@
  * verification line per gh-<ticket> dispatch from the main checkout and ticket
  * worktree, deduplicating copied records by name. Duration comes from the
  * progress footer; tokens prefer the built-in .json summary and fall back
- * to raw .log turn.completed usage for legacy records. Missing/changed formats are marked incomplete.
+ * to raw .log turn.completed usage for legacy records, read line by line. Missing/changed formats are marked incomplete.
  * Passing acceptance requires every 7+ digit hexadecimal commit in the commits
  * field to be an ancestor of the freshly fetched origin integration branch.
  * Reuse land's parent/spec branch lookup; report unpushed, unlanded and unknown
@@ -38,6 +38,7 @@ import {
 } from "./shared.ts";
 
 import { dispatchSummary } from "./dispatch/summary.ts";
+import { fileLines } from "./scorecard-input.ts";
 
 const fields = ["commits", "verification", "design", "remaining"];
 
@@ -136,10 +137,11 @@ const acceptanceDispatches = (ticket: number): string[] => {
         );
         const usages: Record<string, unknown>[] = [];
         let malformed = false;
-        for (const line of read(".log").split(/\r?\n/)) {
-          if (!line.trimStart().startsWith("{")) continue;
+        const summary = dispatchSummary(join(directory, `${name}.json`));
+        for (const { text } of summary ? [] : fileLines(join(directory, `${name}.log`))) {
+          if (!text.trimStart().startsWith("{")) continue;
           try {
-            const event = JSON.parse(line);
+            const event = JSON.parse(text);
             if (event?.type === "turn.completed")
               usages.push(event.usage ?? {});
           } catch {
@@ -165,11 +167,8 @@ const acceptanceDispatches = (ticket: number): string[] => {
           );
           return Number.isSafeInteger(total) ? total : undefined;
         });
-        const summary = dispatchSummary(join(directory, `${name}.json`));
-        if (summary) {
+        if (summary)
           counts = [summary.usage?.input, summary.usage?.cached, summary.usage?.output];
-          malformed = false;
-        }
         const complete =
           Boolean(footer) &&
           !malformed &&
