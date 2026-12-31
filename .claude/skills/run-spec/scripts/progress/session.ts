@@ -1,4 +1,4 @@
-/** 只读取派发登记指向的主会话。折叠主轮次后，只保留待答问题和选项；工具结果、旁支、思考、普通过程文字不进入页面或缓存。 */
+/** 只读取派发登记指向的主会话。轮次状态取自事件，只有提问工具的问题和选项进入页面；不摘录回复正文。 */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,6 @@ type Question = { q: string; opts: [string, string, boolean][] };
 type Session = {
   at: number;
   state: "running" | "idle" | "waiting" | "off";
-  inferred?: boolean;
   questions: Question[];
   model: string;
   effort: string;
@@ -30,27 +29,24 @@ const questions = (input: Row): Question[] =>
             /[（(](推荐|recommended)[）)]/i.test(o.label),
         ]),
     }));
-const ordinary = (s: string) => {
-  const last = s
-    .trim()
-    .split(/\r?\n\s*\r?\n/)
-    .at(-1)
-    ?.trim();
-  if (!last || /[\r\n]|无需|不必|不用(?:你|回复|操作)|已(?:经)?(?:完成|更正|解决)/.test(last))
-    return [];
-  const direct = /^(?:是否|要不要|能否|可以|需要|你|您|请问|请你?确认|选哪个|哪一|怎么|如何|继续|(?:can|could|would|do|should|which|what)\b)[^。！？?!]*[？?]$/i;
-  const request = /^(?:请你?(?:确认|决定|选择)|等你(?:确认|决定|回复)|please (?:confirm|choose|decide))[。.!！]?$/i;
-  return direct.test(last) || request.test(last) ? [{ q: last, opts: [] }] : [];
-};
-function sessionFile(root: string, id: string, codex: boolean) {
+function sessionFile(root: string, id: string, host: string) {
   if (!/^[\w-]{1,128}$/.test(id)) return "";
-  if (!codex)
+  if (host === "claude-code")
     return join(
       process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
       "projects",
       root.replace(/[^a-zA-Z0-9-]/g, "-"),
       id + ".jsonl",
     );
+  if (host === "pi") {
+    const dir = join(
+      process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent"),
+      "sessions",
+      `--${root.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`,
+    );
+    const file = readdirSync(dir).find((name) => name.endsWith(`_${id}.jsonl`));
+    return file ? join(dir, file) : "";
+  }
   const base = join(
       process.env.CODEX_HOME || join(homedir(), ".codex"),
       "sessions",
@@ -67,21 +63,19 @@ function sessionFile(root: string, id: string, codex: boolean) {
   if (hit) paths.set(k, join(hit.parentPath, hit.name));
   return paths.get(k) ?? "";
 }
-function scan(path: string, root: string, id: string, codex: boolean): Session {
+function scan(path: string, root: string, id: string, host: string): Session {
   const s: Session = {
     at: 0,
     state: "idle",
     questions: [],
     model: "",
     effort: "",
-    framework: codex ? "Codex" : "Claude Code",
+    framework: host === "claude-code" ? "Claude Code" : host === "codex" ? "Codex" : "pi",
   };
-  let meta = !codex,
-    final = "";
+  let meta = false;
   let questionCall: string | undefined;
-  const update = (state: Session["state"], at: number, qs: Question[] = [], inferred = false) => {
+  const update = (state: Session["state"], at: number, qs: Question[] = []) => {
     if (state !== "waiting") questionCall = undefined;
-    s.inferred = inferred;
     s.state = state;
     s.at = at;
     s.questions = qs;
@@ -90,7 +84,19 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
     const at = time(r.timestamp);
     if (!at || r.isSidechain || r.parent_tool_use_id || r.agentId || r.isMeta)
       continue;
-    if (codex) {
+    if (host === "pi") {
+      if (r.type === "session") meta = r.id === id && r.cwd === root;
+      if (!meta) continue;
+      if (r.type === "thinking_level_change") s.effort = r.thinkingLevel || "";
+      if (r.type !== "message" || !r.message) continue;
+      const m = r.message;
+      if (m.role === "assistant") {
+        s.model = m.model || "";
+        if (m.stopReason === "stop") update("idle", at);
+        else if (["error", "aborted", "length"].includes(m.stopReason)) update("off", at);
+        else update("running", at);
+      } else if (m.role === "user" || m.role === "toolResult") update("running", at);
+    } else if (host === "codex") {
       const p = r.payload;
       if (!p) continue;
       if (r.type === "session_meta") {
@@ -104,25 +110,10 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
         s.model = p.model || "";
         s.effort = p.effort || p.reasoning_effort || "";
       }
-      if (r.type === "event_msg" && p.type === "task_complete") {
-        const qs = ordinary(
-          typeof p.last_agent_message === "string"
-            ? p.last_agent_message
-            : final,
-        );
-        update(qs.length ? "waiting" : "idle", at, qs, !!qs.length);
-        final = "";
-      }
-      if (
-        r.type === "event_msg" &&
-        ["turn_aborted", "error"].includes(p.type)
-      ) {
-        final = "";
-        update("off", at);
-      }
-      if (r.type === "event_msg" && p.type === "task_started") {
-        final = "";
-        update("running", at);
+      if (r.type === "event_msg") {
+        if (p.type === "task_complete") update("idle", at);
+        if (["turn_aborted", "error"].includes(p.type)) update("off", at);
+        if (p.type === "task_started") update("running", at);
       }
       if (r.type !== "response_item") continue;
       if (
@@ -132,17 +123,6 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
         questionCall !== p.call_id
       )
         continue;
-      if (
-        p.type === "message" &&
-        p.role === "assistant" &&
-        p.phase === "final_answer"
-      ) {
-        final = (p.content ?? [])
-          .filter((x: Row) => x.type === "output_text")
-          .map((x: Row) => x.text)
-          .join("\n\n");
-        continue;
-      }
       if (
         p.type === "function_call" &&
         /^(?:functions\.)?request_user_input$/.test(p.name)
@@ -163,7 +143,6 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
           "reasoning",
         ].includes(p.type)
       ) {
-        final = "";
         update("running", at);
       }
     } else {
@@ -197,9 +176,7 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
       }
       if (typeof m.model === "string") s.model = m.model;
       if (typeof r.perTurnEffort === "string") s.effort = r.perTurnEffort;
-      const blocks = Array.isArray(m.content)
-        ? m.content
-        : [{ type: "text", text: m.content }];
+      const blocks = Array.isArray(m.content) ? m.content : [];
       const qs = blocks.flatMap((b: Row) =>
         b.type === "tool_use" && b.name === "AskUserQuestion"
           ? questions(b.input)
@@ -214,13 +191,7 @@ function scan(path: string, root: string, id: string, codex: boolean): Session {
         m.stop_reason === "end_turn" ||
         m.stop_reason === "stop_sequence"
       ) {
-        const q = ordinary(
-          blocks
-            .filter((b: Row) => b.type === "text" && typeof b.text === "string")
-            .map((b: Row) => b.text)
-            .join("\n\n"),
-        );
-        update(q.length ? "waiting" : "idle", at, q, !!q.length);
+        update("idle", at);
       } else update("running", at);
     }
   }
@@ -242,16 +213,16 @@ export function mainSession(
     )
     .sort((a, b) => b.started - a.started)[0];
   const d = last?.dispatcher;
-  if (!d?.session || !["codex", "claude-code"].includes(d.host)) return null;
+  if (!d?.session || !["codex", "claude-code", "pi"].includes(d.host)) return null;
   try {
-    const path = sessionFile(p.root, d.session, d.host === "codex"),
+    const path = sessionFile(p.root, d.session, d.host),
       info = statSync(path),
       stamp = `${info.ino}:${info.mtimeMs}:${info.size}`,
       k = p.root + "\0" + path;
     if (cache.get(k)?.stamp !== stamp)
       cache.set(k, {
         stamp,
-        session: scan(path, p.root, d.session, d.host === "codex"),
+        session: scan(path, p.root, d.session, d.host),
       });
     const s = cache.get(k)!.session;
     return !s.at

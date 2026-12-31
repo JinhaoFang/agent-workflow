@@ -21,8 +21,25 @@ export const failedTestNames = (lines: Iterable<string>): string[] => {
   let vitest = 0;
   let vitestHeader = false;
   for (const raw of lines) for (const part of raw.split("\r")) {
-    const line = stripVTControlCharacters(part).trim();
-    if (!line) continue;
+    const untrimmed = stripVTControlCharacters(part);
+    const line = untrimmed.trim();
+    if (!line || /^[✓✘] +\d+ +.+ › .+/.test(line)) continue;
+    if (/^=+ short test summary info =+$/.test(line)) {
+      pytest = true;
+      continue;
+    }
+    if (pytest) {
+      const summary = /^(?:FAILED|ERROR)\s+(\S+?\.py::[^\s\[]+(?:\[.*?\])?)(?:\s+-\s+.*)?$/.exec(line);
+      if (summary) {
+        names.add(summary[1]);
+        continue;
+      }
+      if (/^(?:=+ )?(?:\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?|rerun)\b|no tests ran)(?:.* =+|.* in [\d.]+s(?: \([\d:]+\))?)$/.test(line)) {
+        pytest = false;
+        continue;
+      }
+      if (/^(?:SKIPPED|XFAIL|XPASS|PASSED)\s/.test(line)) continue;
+    }
     const before = previous;
     previous = line;
 
@@ -33,16 +50,10 @@ export const failedTestNames = (lines: Iterable<string>): string[] => {
       if (failure) names.add(failure[1]);
     }
     if (/^TAP version \d+$/.test(line)) tapReport = true;
-    if (/^1\.\.\d+$/.test(line)) tapReport = false;
+    if (/^1\.\.\d+\s*$/.test(untrimmed)) tapReport = false;
     const tap = /^not ok \d+ - (.+)$/.exec(line)?.[1];
     if (tapReport && tap && before === `# Subtest: ${tap}` && !/\s+#\s*(?:TODO|SKIP)\b/i.test(tap)) names.add(tap);
 
-    if (pytest) {
-      const summary = /^(?:FAILED|ERROR)\s+(\S+?\.py::[^\s\[]+(?:\[.*?\])?)(?:\s+-\s+.*)?$/.exec(line);
-      if (summary) names.add(summary[1]);
-      else pytest = false;
-    }
-    if (/^=+ short test summary info =+$/.test(line)) pytest = true;
     if (/^={10,}$/.test(before)) {
       const unit = /^(?:FAIL|ERROR):\s+\w+\s+\(([\w.]+)\)$/.exec(line);
       if (unit) names.add(unit[1]);

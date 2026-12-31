@@ -343,8 +343,8 @@
             <p>角色模板只生成仓库规则，本机的坑和个人习惯分出去；新增「项目对设计负责人的要求」、写给没参加讨论的人、执行中重新判断、派发前独立审查。setup 会提议拆共享登记处、只追加列表设 union 合并（本地 merge 和 rebase 实测生效）、每个目录一个 README、可选的画图约定，交接写上后台会话的启动方式。</p>
           </li>
           <li>
-            <b>PathJX 升级的输入</b>
-            <p>PathJX 第一阶段结束时的 404 条规则逐条归到三层，并用 v3 模板为它重新生成三处规则：合计 10,117 字节，不超过 v2 生成时的 10,145（第一阶段结束时已涨到 16,526）。在 docs/research/pathjx-rule-layers.md。</p>
+            <b>仓库甲升级的输入</b>
+            <p>仓库甲第一阶段结束时的 404 条规则逐条归到三层，并用 v3 模板为它重新生成三处规则：合计 10,117 字节，不超过 v2 生成时的 10,145（第一阶段结束时已涨到 16,526）。在 当时的归类表（已移出仓库）。</p>
           </li>
           <li>
             <b>对你意味着什么</b>
@@ -461,7 +461,7 @@
           </li>
           <li>
             <b>设计负责人用量偏高</b>
-            <p>主会话是 Codex 的约 2.2 倍（spec #60 是 0.53，PathJX 第一阶段是 0.93）。三张设计工单都是长文档改写，反复量篇幅；主会话平均上下文约 34 万 token。下次可以把量篇幅、核对旧写法这类事做成脚本，或在里程碑处交接到新会话。</p>
+            <p>主会话是 Codex 的约 2.2 倍（spec #60 是 0.53，仓库甲第一阶段是 0.93）。三张设计工单都是长文档改写，反复量篇幅；主会话平均上下文约 34 万 token。下次可以把量篇幅、核对旧写法这类事做成脚本，或在里程碑处交接到新会话。</p>
           </li>
           <li>
             <b>其他</b>
@@ -480,8 +480,8 @@
             <p>PR 合并后在合并提交上打，推送前问你。推上去之前，别的仓库按 #workflow-v3 安装会失败。</p>
           </li>
           <li>
-            <b>PathJX 升级到 v3</b>
-            <p>在 PathJX 另开 spec，输入是 docs/research/pathjx-rule-layers.md。升级时实测一项待定：验证写出的被忽略文件（例如 __pycache__）会不会每次都进 land 的保留清单。</p>
+            <b>仓库甲升级到 v3</b>
+            <p>在仓库甲另开 spec，输入是 当时的归类表（已移出仓库）。升级时实测一项待定：验证写出的被忽略文件（例如 __pycache__）会不会每次都进 land 的保留清单。</p>
           </li>
           <li>
             <b>方法层拆成单独的仓库</b>
@@ -504,9 +504,9 @@
             name: "spec #77",
             date: "2026-10-29",
             timezone: "北京时间",
-            title: "workflow-v3：按 PathJX 第一阶段的真实使用改进执行流程",
+            title: "workflow-v3：按仓库甲第一阶段的真实使用改进执行流程",
             intro:
-              "PathJX 用 v2 跑完第一阶段，暴露了设计负责人用量偏高、规则越积越多、路线图冲突、spec 评论膨胀和几处脚本的坑。这次把改进做进 run-spec 和 setup-run-spec：规则分三层、模板只生成仓库规则；派发按并发上限排队，中断后原地续做；新增 verify、pr-check、watch、review-spec、slots 五个子命令；land 不再删掉工单生成的被忽略文件；汇报改为图优先，随技能提供模板。12 张工单全部关闭，PR #91 待你审。GitHub Actions 因账号付款问题没有启动，本地按 CI 的两步（pnpm verify、提交信息检查）复现通过。",
+              "仓库甲用 v2 跑完第一阶段，暴露了设计负责人用量偏高、规则越积越多、路线图冲突、spec 评论膨胀和几处脚本的坑。这次把改进做进 run-spec 和 setup-run-spec：规则分三层、模板只生成仓库规则；派发按并发上限排队，中断后原地续做；新增 verify、pr-check、watch、review-spec、slots 五个子命令；land 不再删掉工单生成的被忽略文件；汇报改为图优先，随技能提供模板。12 张工单全部关闭，PR #91 待你审。GitHub Actions 因账号付款问题没有启动，本地按 CI 的两步（pnpm verify、提交信息检查）复现通过。",
             dispatchNote:
               "Codex 账号同时只能跑两个任务，任何时刻最多两条横条重叠；#84 排了 8 分钟队，等 #80 结束才开始。gh-85-rebase 是解决子命令登记表 rebase 冲突的小任务。#86、#87、#88 是设计负责人自己做的设计工单，不在图里。约 19:10～19:25 主会话撞上 Claude 额度停了一段，#84 在 Codex 上照跑。",
             flowNote:
@@ -532,7 +532,7 @@
             note: "spec #60 是一期视频的 18 次派发，含配音、渲染和返工；这次是脚本和文档工单，规模不同。",
           },
           { type: "dispatch", id: "gh-78", label: "公共部分", kind: "feature", start: "18:12", minutes: 10.7, input: 2509949, cacheRead: 2381312, output: 24157 },
-          { type: "dispatch", id: "gh-81", label: "PathJX 规则归类", kind: "feature", start: "18:12", minutes: 16.3, input: 4909970, cacheRead: 4781568, output: 24669 },
+          { type: "dispatch", id: "gh-81", label: "仓库甲规则归类", kind: "feature", start: "18:12", minutes: 16.3, input: 4909970, cacheRead: 4781568, output: 24669 },
           { type: "dispatch", id: "gh-79", label: "land 保留目录", kind: "feature", start: "18:24", minutes: 13.4, input: 3294479, cacheRead: 3200128, output: 27472 },
           { type: "dispatch", id: "gh-83", label: "watch 巡检", kind: "feature", start: "18:29", minutes: 10.8, input: 2274759, cacheRead: 2183680, output: 24960 },
           { type: "dispatch", id: "gh-85", label: "派发排队与续做", kind: "feature", start: "18:40", minutes: 13.0, input: 3134036, cacheRead: 3020032, output: 28169 },
@@ -555,7 +555,7 @@
           { type: "finding", id: "s-a5", review: "review-spec 77", severity: "建议改", label: "打 workflow-v3 tag 这一步没人负责", handling: "设计负责人当场修复", detail: "写进路线图「下一步」第一条和 PR 正文。" },
           { type: "finding", id: "s-a6", review: "review-spec 77", severity: "建议改", label: "#80 的验收口径不够客观", handling: "接受不修", detail: "已按无头浏览器和比较全局变量的方式验收。" },
           { type: "finding", id: "s-a7", review: "review-spec 77", severity: "建议改", label: "#87、#88 的验收没覆盖要改的内容", handling: "设计负责人当场修复", detail: "验收时逐项核对旧写法已删、新写法都在。" },
-          { type: "finding", id: "s-a8", review: "review-spec 77", severity: "建议改", label: "验证副产物会出现在 land 的保留清单里", handling: "记进待定", detail: "本仓库没有这类文件；PathJX 升级时实测。" },
+          { type: "finding", id: "s-a8", review: "review-spec 77", severity: "建议改", label: "验证副产物会出现在 land 的保留清单里", handling: "记进待定", detail: "本仓库没有这类文件；仓库甲升级时实测。" },
           { type: "finding", id: "f-p1", review: "review-77-final", severity: "P1", label: "land 失败后重跑，可能删掉更新过的验收产物", handling: "返工工单修复", detail: "#89 带进来的回归，审查者在临时仓库里复现；#90 改为按内容核对，变了就重新复制。" },
           { type: "node", id: "base", label: "进入集成分支", detail: "（verify）先确认基线是绿的", row: 0, col: 0 },
           { type: "node", id: "audit", label: "派发前独立审查", detail: "（review-spec）工程类 spec 必做", row: 0, col: 1 },

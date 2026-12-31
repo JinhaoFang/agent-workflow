@@ -1,13 +1,15 @@
 /**
- * run --ref 的短命工作区。每份独占一个新目录，父进程负责回收，安装与派发在可中断的工作进程中执行。
+ * run --ref 和 probe-tests 共用短命工作区。父进程负责回收，安装与任务在可中断的工作进程中执行。
+ * 抽样先叠加未提交改动，不收回任何产物；强杀后按专属锁和进程号识别遗留副本。
  * 只复制验收目录中的普通文件及目录，不跟随链接；同名文件独占另存，不覆盖并发写入或旧证据。
  */
-import { fork, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, fork, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { commandText } from "./dispatch/watchdog.ts";
 import { disposableFiles } from "./ignored-artifacts.ts";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import type { ProbeJob } from "./probe-tests.ts";
 import type { SeatJob } from "./run-seat.ts";
 import { git, verificationEnvironment, type DispatchConfig } from "./shared.ts";
 import { connectLinks, planLinks } from "./worktree-preparation.ts";
@@ -61,8 +63,44 @@ const copyArtifacts = (root: string, source: string, destination: string, discar
   }
 };
 
-export const temporaryPlan = (root: string, commit: string, config: DispatchConfig) => {
+function overlay(source: string, path: string, commit: string, links: ReturnType<typeof planLinks>) {
+  const list = (...args: string[]) => execFileSync("git", ["--no-optional-locks", ...args], { cwd: source, encoding: "utf8", maxBuffer: 32 << 20 }).split("\0").filter(Boolean);
+  const changes = list("diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", commit, "--");
+  const files = new Set(list("ls-files", "--others", "--exclude-standard", "-z"));
+  for (let i = 0; i < changes.length; i += 2) {
+    const file = changes[i + 1];
+    if (changes[i] === "D") rmSync(join(path, file), { force: true });
+    else files.add(file);
+  }
+  for (const file of files) {
+    const from = join(source, file), to = join(path, file);
+    if (links.some(({ target }) => target === to || to.startsWith(target + sep))) continue;
+    directory(path, dirname(to), true);
+    rmSync(to, { force: true, recursive: true });
+    const stat = lstatSync(from);
+    if (stat.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
+    else if (stat.isFile()) copyFileSync(from, to, constants.COPYFILE_EXCL);
+    else throw new Error(`无法复制非普通文件：${file}`);
+  }
+}
+
+export function reapProbes(root: string) {
+  for (const record of git(root, ["worktree", "list", "--porcelain"]).split("\n\n")) {
+    const pid = record.match(/^locked probe-tests:(\d+)$/m)?.[1];
+    const path = record.split("\n")[0].slice(9);
+    if (!pid || !record.includes("\ndetached\n") || !path.startsWith(`${root}.worktrees/run-spec-`)) continue;
+    try { process.kill(Number(pid), 0); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+      git(root, ["worktree", "remove", "--force", "--force", path]);
+      console.log(`已清理上次中断的抽样副本：${path}`);
+    }
+  }
+}
+
+export const temporaryPlan = (root: string, commit: string, config?: DispatchConfig) => {
   const path = join(`${root}.worktrees`, `run-spec-${randomUUID()}`);
+  if (!config) return { root, commit, path, qa: "", links: [], disposableIgnored: [], install: [], env: {} };
   const qa = relative(root, resolve(root, config.acceptanceRoot));
   const dirs = [...config.symlinkDirectories, qa];
   if (dirs.some(d => !d || d.toLowerCase().split(sep).includes(".git") || dirs.some(other => d.startsWith(other + sep))) || new Set(dirs).size !== dirs.length)
@@ -72,7 +110,9 @@ export const temporaryPlan = (root: string, commit: string, config: DispatchConf
   return { root, commit, path, qa, links, disposableIgnored: config.disposableIgnored, install: config.installCommand, env: verificationEnvironment(config, root) };
 };
 
-export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job: SeatJob) => {
+export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job: SeatJob | ProbeJob) => {
+  const probe = "source" in job;
+  const interruption = (signal: string) => new Error(`临时工作区${probe ? "抽样" : "派发"}被 ${signal} 中断`);
   const { root, commit, path, links, qa, env, install } = plan;
   let worker: ChildProcess | undefined;
   let interrupted: NodeJS.Signals | undefined;
@@ -102,23 +142,28 @@ export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job:
     mkdirSync(dirname(path), { recursive: true });
     mkdirSync(path, { mode: 0o700 });
     reserved = true;
-    git(root, ["worktree", "add", "--detach", path, commit]);
+    const lock = probe ? ["--lock", "--reason", `probe-tests:${process.pid}`] : [];
+    git(root, ["worktree", "add", "--detach", ...lock, path, commit]);
     added = true;
     console.log(`已新建临时工作区：${path}（${commit}）`);
+    if (probe) overlay(job.source, path, commit, links);
     for (const { target } of links) directory(path, dirname(target), true);
     connectLinks(path, links);
-    directory(path, join(path, qa), true);
-    prepared = true;
+    if (!probe) directory(path, join(path, qa), true);
+    prepared = !probe;
     const code = await new Promise<number>((done, reject) => {
-      worker = fork(new URL("./run-seat.ts", import.meta.url), [], { cwd: path, env: { ...process.env, ...env }, detached: process.platform !== "win32" });
+      worker = fork(new URL(probe ? "./probe-tests.ts" : "./run-seat.ts", import.meta.url), [], {
+        cwd: path, serialization: probe ? "advanced" : "json", detached: process.platform !== "win32",
+        env: { ...process.env, ...env, PWD: path },
+      });
       worker.once("error", reject);
-      worker.once("close", (code, signal) => signal ? reject(new Error(`临时工作区派发被 ${signal} 中断`)) : done(code ?? 2));
+      worker.once("close", (code, signal) => signal ? reject(interruption(signal)) : done(code ?? 2));
       worker.on("message", message => {
         if ((message as { type?: string })?.type === "dispatch-hung") console.log(`续做命令（在原调用目录运行）：${commandText(process.argv)}`);
       });
       worker.send({ job, install });
     });
-    if (interrupted) throw new Error(`临时工作区派发被 ${interrupted} 中断`);
+    if (interrupted) throw interruption(interrupted);
     return code;
   } finally {
     clearTimeout(timer);
@@ -144,7 +189,7 @@ export const runInWorktree = async (plan: ReturnType<typeof temporaryPlan>, job:
     } finally {
       try {
         if (reserved && !keepForRecovery) {
-          if (added || git(root, ["worktree", "list", "--porcelain"]).split("\n").includes(`worktree ${path}`)) git(root, ["worktree", "remove", "--force", path]);
+          if (added || git(root, ["worktree", "list", "--porcelain"]).split("\n").includes(`worktree ${path}`)) git(root, ["worktree", "remove", "--force", ...(probe ? ["--force"] : []), path]);
           else rmSync(path, { recursive: true, force: true });
           console.log(`已删除临时工作区：${path}`);
         }

@@ -7,19 +7,19 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CheckFailure, dispatchConfig, git, github, ticketIntegration, type Values } from "./shared.ts";
 import { checkFastForward, install, rebaseDirectory, registeredTree, saveJournal, ticketCleanup, verificationSignature, verifySelected } from "./land-steps.ts";
-import { checkProbeState } from "./probe-tests.ts";
 import { batchResources, recoverStage, withBatchLock } from "./land-resources.ts";
 import { selectVerification, type VerificationLayer } from "./verification-layer.ts";
+import { connectLinks, planLinks } from "./worktree-preparation.ts";
 import type { VerificationAttempt } from "./verification-ledger.ts";
 
 type Batch = {
   integration: string; base: string; sources: string[]; heads: string[];
   verified?: { signature: string; layer: VerificationLayer };
-  published?: boolean; finished?: boolean; copied: number[]; completed?: number[];
+  published?: boolean; finished?: boolean; copied: number[]; completed: number[];
 };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const contains = (root: string, tip: string, commit: string) => git(root, ["rev-list", "--count", `${tip}..${commit}`]) === "0";
@@ -74,12 +74,6 @@ const batchAttempt = async (values: Values, checkout: string, root: string, numb
     else if (sources.some(Boolean)) throw new CheckFailure("上次整批已收尾；本轮请只合并有新提交的返工工单");
   }
   const completed = new Set(previous?.completed);
-  if (previous?.published && !previous.completed) {
-    for (const n of previous.copied) {
-      const source = sourceOf(n);
-      if (previous.finished || !source || (previous.sources[numbers.indexOf(n)] !== source && contains(root, source, previous.heads.at(-1)!))) completed.add(n);
-    }
-  }
   const inspect = (number: number, copied: boolean) => {
     if (completed.has(number)) return { source: previous!.sources[numbers.indexOf(number)], registered: false, branchExists: false };
     const branch = `ticket/${number}`;
@@ -87,7 +81,6 @@ const batchAttempt = async (values: Values, checkout: string, root: string, numb
     const registered = registeredTree(root, tree);
     const source = sourceOf(number);
     if (registered !== existsSync(tree) || (!registered && !copied)) throw new CheckFailure(`工单 worktree 状态不符：${tree}`);
-    if (registered) checkProbeState(tree);
     if (registered && (git(tree, ["branch", "--show-current"]) !== branch || rebaseDirectory(tree) || git(tree, ["status", "--porcelain"])))
       throw new CheckFailure(`工单 #${number} 必须在干净的 ${branch} 上：${tree}`);
     return { source, registered, branchExists: Boolean(source) };
@@ -189,17 +182,12 @@ const batchAttempt = async (values: Values, checkout: string, root: string, numb
       cleanStage();
       attempt.step = "install";
       for (const directory of config.symlinkDirectories) {
-        const source = join(root, directory);
         const target = join(stage, directory);
-        if (!statSync(source).isDirectory()) throw new Error(`软链接来源不是目录：${source}`);
-        for (let parent = dirname(target); parent !== resolve(stage); parent = dirname(parent)) {
+        for (let parent = dirname(target); parent !== resolve(stage); parent = dirname(parent))
           if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) throw new CheckFailure(`软链接父目录不能是链接：${parent}`);
-        }
         if (git(stage, ["ls-files", "--", directory]))
           throw new CheckFailure(`软链接目标不能覆盖候选提交中的文件或链接：${target}`);
-        mkdirSync(dirname(target), { recursive: true });
-        if (!existsSync(target)) symlinkSync(source, target, "dir");
-        else if (!lstatSync(target).isSymbolicLink() || realpathSync(target) !== realpathSync(source)) throw new CheckFailure(`目标软链接不匹配：${target}`);
+        connectLinks(stage, planLinks(root, stage, [directory], tip, true));
       }
       install(config, root, stage, true);
       cleanStage();

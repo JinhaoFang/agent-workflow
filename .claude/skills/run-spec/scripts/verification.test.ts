@@ -405,6 +405,142 @@ test("verification ledger records main/ticket checks, default/custom PR checks a
   }
 });
 
+test("verify 和 pr-check 不等继承输出的后台服务，完整保留退出前的大段输出", () => {
+  const f = fixture();
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    writeFileSync(f.runner, `const fs = require('node:fs');
+const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { detached:true, stdio:'inherit' });
+service.unref();
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+process.stdout.write('a'.repeat(800000)+'END-OUT');
+process.stderr.write('b'.repeat(800000)+'END-ERR');
+process.exitCode = 7;`);
+    for (const exclusiveVerification of [false, true]) {
+      f.configure({ exclusiveVerification, prCheckCommand: [process.execPath, f.runner] });
+      for (const command of ["verify", "pr-check"]) {
+        try {
+          const result = spawnSync(process.execPath, [cli, command, ...command === "verify" ? ["--full"] : ["21"]], {
+            cwd: f.root, env: f.env, encoding: "utf8", timeout: 8000, maxBuffer: 4 * 1024 * 1024,
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, 7);
+          const entry = ledger(f.root).at(-1)!.verification!;
+          assert.equal(entry.exitCode, 7);
+          const log = readFileSync(entry.logPath!, "utf8");
+          assert.equal(log.replaceAll("b", "").replace("END-ERR", ""), "a".repeat(800000) + "END-OUT");
+          assert.equal(log.replaceAll("a", "").replace("END-OUT", ""), "b".repeat(800000) + "END-ERR");
+          if (command === "pr-check") {
+            assert.ok(result.stdout.includes("a".repeat(800000) + "END-OUT"));
+            assert.ok(result.stderr.includes("b".repeat(800000) + "END-ERR"));
+          }
+          process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+        } finally {
+          if (existsSync(pidFile)) {
+            process.kill(Number(readFileSync(pidFile, "utf8")));
+            rmSync(pidFile);
+          }
+        }
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
+for (const background of [false, true]) {
+  test(`pr-check 退出后读端暂停 400ms 仍记录完整失败摘要（${background ? "有" : "无"}后台服务）`, () => {
+    const f = fixture();
+    const preload = join(f.temporary, "slow-reader.mjs");
+    const pidFile = join(f.temporary, "service.pid");
+    try {
+      f.configure({ prCheckCommand: [process.execPath, f.runner] });
+      writeFileSync(preload, `import { ChildProcess } from 'node:child_process';
+const spawn = ChildProcess.prototype.spawn;
+ChildProcess.prototype.spawn = function(options) {
+  const result = spawn.call(this, options);
+  if (this.spawnargs.includes(${JSON.stringify(f.runner)}) && this.stdout) {
+    const reader = this.stdout;
+    reader.pause();
+    const resume = reader.resume;
+    reader.resume = () => reader;
+    this.once('exit', () => setTimeout(() => {
+      console.error('reader resumed');
+      reader.resume = resume;
+      reader.resume();
+    }, 400));
+  }
+  return result;
+};`);
+      writeFileSync(f.runner, `if (${background}) {
+  const service = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { detached:true, stdio:'inherit' });
+  service.unref();
+  require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+} else {
+  require('node:fs').closeSync(2);
+  setTimeout(() => {}, 150);
+}
+process.stdout.write('x'.repeat(48000) + 'FAIL: last case');
+process.exitCode = 7;`);
+      const result = spawnSync(process.execPath, [cli, "pr-check", "21"], {
+        cwd: f.root, env: { ...f.env, NODE_OPTIONS: `--import=${JSON.stringify(preload)}` },
+        timeout: 4000, encoding: "utf8",
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 7);
+      const log = readFileSync(ledger(f.root).at(-1)!.verification!.logPath!, "utf8");
+      assert.equal(log.length, 48000 + "FAIL: last case".length);
+      assert.match(result.stderr, /reader resumed/);
+      assert.ok(log === "x".repeat(48000) + "FAIL: last case");
+    } finally {
+      if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+      f.cleanup();
+    }
+  });
+}
+
+test("pr-check 后台持续输出会延长排空等待，但不会无限等下去", () => {
+  const f = fixture();
+  const pidFile = join(f.temporary, "service.pid");
+  try {
+    f.configure({ prCheckCommand: [process.execPath, f.runner] });
+    const service = `let tick = 0;
+setInterval(() => console.log('tick-' + ++tick), 200);
+setTimeout(() => process.exit(), 15000);`;
+    writeFileSync(f.runner, `const service = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(service)}], { detached:true, stdio:'inherit' });
+service.unref();
+require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(service.pid));
+process.exitCode = 7;`);
+    const result = spawnSync(process.execPath, [cli, "pr-check", "21"], {
+      cwd: f.root, env: f.env, timeout: 9000, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 7);
+    const log = readFileSync(ledger(f.root).at(-1)!.verification!.logPath!, "utf8");
+    assert.match(log, /tick-10\b/);
+  } finally {
+    if (existsSync(pidFile)) {
+      try { process.kill(Number(readFileSync(pidFile, "utf8"))); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    f.cleanup();
+  }
+});
+
+test("真实 node:test TAP 的分组计划不截断后续嵌套失败，顶格计划后不采信应用日志", () => {
+  const f = fixture();
+  try {
+    const cases = join(f.temporary, "cases.cjs");
+    writeFileSync(cases, `const { test, describe } = require('node:test');
+describe('setup', () => test('works', () => {}));
+describe('accounts', () => describe('forms', () => test('login', () => { throw Error('SYNTH-STACK'); })));`);
+    writeFileSync(f.runner, `const result = require('node:child_process').spawnSync(process.execPath, ['--test','--test-reporter=tap',${JSON.stringify(cases)}], {stdio:'inherit'});
+console.log('# Subtest: SYNTH\\nnot ok 1 - SYNTH');
+process.exitCode = result.status;`);
+    const result = f.run("verify", ["--full"], f.root, { NODE_TEST_CONTEXT: undefined });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.deepEqual(ledger(f.root)[0].verification!.failedTests, ["login"]);
+  } finally { f.cleanup(); }
+});
+
 test("真实 node:test 的 spec 和 TAP 报告只提取 login；单独的应用输出不算失败用例", () => {
   const f = fixture();
   try {
@@ -422,6 +558,44 @@ test("真实 node:test 的 spec 和 TAP 报告只提取 login；单独的应用�
       if (!reporter) assert.ok(result.stdout.includes(`失败用例：未识别，日志：${v.logPath}`));
     }
   } finally { f.cleanup(); }
+});
+
+test("pytest 摘要跨过三行跳过、并行输出和其他报告，到自己的结束行截止", () => {
+  const f = fixture();
+  try {
+    const report = [
+      "FAILED x.py::SYNTH",
+      "=========================== short test summary info ============================",
+      "SKIPPED [10] test_assets.py:19: 设置测试工具路径以执行本地闭环",
+      "SKIPPED [1] test_assets.py:666: 需要真实工具",
+      "SKIPPED [3] test_assets.py:712: 需要真实工具",
+      "FAILED test_contract.py::test_named_fixture_consumers_keep_their_scenarios_after_a_preceding_sample",
+      "====== 1 failed, 1943 passed, 14 skipped, 5 warnings in 262.24s (0:04:22) ======",
+      "FAILED x.py::SYNTH",
+      "=========================== short test summary info ============================",
+      "  ✓    2 export.spec.ts:120:1 › downloads JSON (12ms)",
+      "=== parallel suite ===",
+      "  1 failed",
+      "FAILED test_login.py::test_login - assert False",
+      "    export.spec.ts:1:2 › export",
+      "ERROR test_login.py::test_logout - setup error",
+      "1 failed, 1 error in 0.02s",
+      "FAILED x.py::SYNTH",
+      "TAP version 13",
+      "# Subtest: account",
+      "  ✘    3 export.spec.ts:124:1 › retries (10ms)",
+      "not ok 1 - account",
+      "1..1",
+    ];
+    f.configure({ verificationCommand: [process.execPath, "-e", `console.log(${JSON.stringify(report.join("\n"))}); process.exitCode = 1;`] });
+    const result = f.run("verify", ["--full"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(ledger(f.root)[0].verification!.failedTests, [
+      "test_contract.py::test_named_fixture_consumers_keep_their_scenarios_after_a_preceding_sample",
+      "test_login.py::test_login", "export.spec.ts › export", "test_login.py::test_logout", "account",
+    ]);
+    assert.doesNotMatch(result.stdout + result.stderr, /失败用例：.*SYNTH/);
+  } finally { rmSync(f.temporary, { recursive: true, force: true }); }
 });
 
 test("三入口在完整验证失败时保留完整日志，只在一次实际执行中提取并提示失败用例", () => {

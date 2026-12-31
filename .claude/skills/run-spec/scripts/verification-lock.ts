@@ -19,6 +19,7 @@
  * Linux proc stat reads treat ENOENT/ESRCH as an exited process; other read
  * failures propagate without changing lock scheduling or ownership.
  * 可选 capture 在直接/持锁两条路径都旁录字节，stdout/stderr 原样分流显示。
+ * 退出后解除终端背压，等管道自然关闭；连续 1 秒无输出或总计 5 秒才关闭读端，不向后台服务发信号。
  */
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -276,8 +277,24 @@ const send = (message: Message) => {
 type Capture = (chunk: Buffer) => void;
 const mirrorOutput = (child: ChildProcess, capture?: Capture) => {
   if (!capture) return;
-  child.stdout!.on("data", capture).pipe(process.stdout, { end: false });
-  child.stderr!.on("data", capture).pipe(process.stderr, { end: false });
+  for (const [source, target] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
+    source.on("data", capture).pipe(target, { end: false });
+    child.once("exit", () => {
+      if (source.destroyed) return;
+      source.unpipe(target);
+      const idle = setTimeout(() => source.destroy(), 1000);
+      const deadline = setTimeout(() => source.destroy(), 5000);
+      source.once("close", () => {
+        clearTimeout(idle);
+        clearTimeout(deadline);
+      });
+      source.on("data", (chunk: Buffer) => {
+        target.write(chunk);
+        idle.refresh();
+      });
+      source.resume();
+    });
+  }
 };
 
 const run = (

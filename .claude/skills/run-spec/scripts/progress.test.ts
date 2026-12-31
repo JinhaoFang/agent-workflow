@@ -1,9 +1,10 @@
-/** 真实 progress 子命令：从两个临时 git 仓库、隔离的派发登记、假的 gh 和两种主会话请求本机页面，不连接个人服务或 GitHub。 */
+/** 真实 progress 子命令：从两个临时 git 仓库、隔离的派发登记、假的 gh 和三种主会话请求本机页面，不连接个人服务或 GitHub。 */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import {
   cpSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -45,9 +46,21 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
   const gh = join(tmp, "bin/gh");
   save(
     gh,
-    `#!${process.execPath}\nconst fs=require('node:fs');if(fs.existsSync('fail'))process.exit(1);const args=process.argv.slice(2),q=args.find(x=>x.startsWith('query='))||'';if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const data=JSON.parse(fs.readFileSync('github.json'));console.log(JSON.stringify({data:{repository:q.includes('blockedBy')?{issue:{body:data.body,subIssues:{nodes:args.includes('after=second')?data.children.slice(1):data.children.slice(0,1),pageInfo:args.includes('after=second')?{}:{hasNextPage:true,endCursor:'second'}}}}:{s7:data.spec}}}));`,
+    `#!${process.execPath}\nconst fs=require('node:fs');if(fs.existsSync('fail'))process.exit(1);const args=process.argv.slice(2),q=args.find(x=>x.startsWith('query='))||'';if(args[0]==='pr'&&args[1]==='list'){
+  if(fs.existsSync('fail-pr'))process.exit(1);
+  const prs=JSON.parse(fs.readFileSync('github.json')).prs||[];
+  console.log(JSON.stringify(prs.filter(p=>args[args.indexOf('--state')+1]==='all'||p.state==='OPEN')));process.exit(0);
+}
+if(args[0]==='repo'){console.log(JSON.stringify({nameWithOwner:'sample/example'}));process.exit(0)}
+if(args.at(-1)?.endsWith('/parent')){console.log(JSON.stringify({number:7}));process.exit(0)}
+if(!q||!args.includes('graphql')||q.includes('mutation'))process.exit(90); const data=JSON.parse(fs.readFileSync('github.json'));console.log(JSON.stringify({data:{repository:q.includes('blockedBy')?{issue:{body:data.body,subIssues:{nodes:args.includes('after=second')?data.children.slice(1):data.children.slice(0,1),pageInfo:args.includes('after=second')?{}:{hasNextPage:true,endCursor:'second'}}}}:{s7:data.spec}}}));`,
   );
   execFileSync("chmod", ["+x", gh]);
+  if (process.platform === "linux") {
+    const missing = join(tmp, "bin/lsof");
+    save(missing, "#!/bin/sh\nexit 127\n");
+    execFileSync("chmod", ["+x", missing]);
+  }
   const a = issue(11, "路线：领用"),
     b = issue(12, "路线：退还", true),
     c = issue(13);
@@ -222,6 +235,7 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
       CODEX_SANDBOX: "",
       HOME: home,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
+      PI_CODING_AGENT_DIR: join(tmp, "pi-config"),
       CODEX_HOME: join(home, ".codex"),
       XDG_CONFIG_HOME: join(tmp, "config"),
       XDG_CACHE_HOME: join(tmp, "cache"),
@@ -288,6 +302,7 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
     const other = await page(bid);
     assert.equal(other.stages.length, 1);
     assert.equal(other.stages[0].items.length, 3);
+    assert.equal(other.seats[0][1], "Codex");
     assert.equal(other.questions[0].q, "选哪个？");
     appendFileSync(
       codex,
@@ -301,9 +316,9 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
           last_agent_message: "禁止泄露\n\n你确认吗？",
         }),
     );
-    assert.deepEqual((await page(bid)).questions, [
-      { q: "你确认吗？", opts: [] },
-    ]);
+    assert.deepEqual((await page(bid)).questions, []);
+    appendFileSync(codex, event("event_msg", { type: "turn_aborted" }));
+    assert.ok((await page(bid)).off);
     appendFileSync(codex, event("event_msg", { type: "task_started" }, 8000));
     const disconnected = await page(bid);
     assert.ok(disconnected.off);
@@ -326,6 +341,7 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
     const render = async (timeline = false, id = aid, ticket = "11") => {
       const html = await shell(id);
       const listeners = new Map<string, (...args: any[]) => Promise<void>>();
+      const pendingSnapshots: string[] = [], net = { down: false };
       const app = { innerHTML: "" }, content = { innerHTML: "" };
       let open = false, requests = 0, y = 80;
       const drawer = {
@@ -349,10 +365,17 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
         scrollTo: (_: number, top: number) => { y = top; },
         addEventListener() {},
         setInterval(fn: () => Promise<void>, ms: number) { listeners.set(String(ms), fn); },
-        fetch(path: string) { requests++; return fetch(new URL(path, url)); },
+        fetch(path: string) {
+          requests++;
+          if (path.startsWith("/snapshot")) {
+            pendingSnapshots.push(app.innerHTML);
+            if (net.down) return Promise.resolve({ ok: false });
+          }
+          return fetch(new URL(path, url));
+        },
       });
-      await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: ticket } }) } });
-      return { app, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
+      if (ticket) await listeners.get("click")!({ target: { closest: () => ({ dataset: { t: ticket } }) } });
+      return { app, net, pendingSnapshots, drawer, document, grid, listeners, content, state: () => ({ open, requests, y }) };
     };
     await t.test("验收评论显示标题、条目和正文，转义 HTML", async () => {
       const { drawer } = await render();
@@ -398,13 +421,13 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
     });
     await t.test("#406 旧验收有真实数据但没有试跑记录，不下没走过的结论", async () => {
       const accepted = issue(421, "", true);
-      accepted.title = "用 HiESD 走完整条线，验收 P1A";
-      accepted.comments.nodes.push({ body: "## 验收：通过\n- 验证：- 全程在网页完成，没有改数据库。按 `datasets/hiesd/splits/v1/` 划分，93 张切片、43 位患者；冻结 80 张，训练 31 位 64 张，测试 10 位 16 张。" });
+      accepted.title = "用真实数据走完整条线，验收第一阶段";
+      accepted.comments.nodes.push({ body: "## 验收：通过\n- 验证：- 全程在网页完成，没有改数据库。按 `data/example/` 划分，50 份样本、20 组。" });
       save(join(roots[1], "github.json"), { spec, body: "", children: [accepted] });
       appendFileSync(codex, event("event_msg", { type: "task_complete", last_agent_message: "已完成。" }));
       await page(bid);
       const { app, drawer } = await render(false, bid, "421");
-      assert.match(drawer.innerHTML, /93 张切片/);
+      assert.match(drawer.innerHTML, /50 份样本/);
       assert.match(app.innerHTML, /没有找到试跑记录/);
       assert.doesNotMatch(app.innerHTML, /还没有用真实数据走过|真实数据还没走通/);
     });
@@ -472,26 +495,198 @@ test("真实进展页、跨仓库状态与会话白名单", async (t) => {
       finish("review-7-trial");
       assert.equal(await heading(), "这一批做完了，正在审查");
     });
-    await t.test("Claude 普通回复引用按钮文案不是待答问题，只投影末段直接提问", async () => {
-      const reply = async (text: string) => {
-        appendFileSync(claude, assistant({ stop_reason: "end_turn", content: [
-          { type: "thinking", thinking: "禁止泄露" }, { type: "text", text },
-        ] }));
-        const result = await page(aid);
-        assert.doesNotMatch(await shell(aid), /SYNTH-|禁止泄露/);
-        return result.questions;
-      };
-      assert.deepEqual(await reply("修复已完成。\n\n工单 SYNTH-547 的错误是按钮误写成“请确认”，已更正，无需操作。"), []);
-      assert.doesNotMatch((await render()).app.innerHTML, /件事等你决定/);
-      assert.deepEqual(await reply("是否继续？已完成，无需操作。"), []);
-      assert.deepEqual(await reply("你已完成的任务还需要重复操作吗？"), []);
-      assert.deepEqual(await reply("已完成。"), []);
-      assert.deepEqual(await reply("“请确认”"), []);
-      assert.deepEqual(await reply("请确认的事项已经完成。"), []);
-      assert.deepEqual(await reply("内部备注：SYNTH-PRIVATE。\n\n是否继续？"), [{ q: "是否继续？", opts: [] }]);
-      const { app } = await render();
-      assert.match(app.innerHTML, /有 1 件事等你决定/);
-      assert.match(app.innerHTML, /根据主会话末段推断/);
+    const registry = join(dispatch, "runs.jsonl"), root = roots[1];
+    const github = join(root, "github.json");
+    const activity = (host: string, live: boolean, name = "review-7-last", workType = "审查") => {
+      const run = { v: 1, event: "start", id: "R", name, repo: root, pid: process.pid,
+        title: "父 spec #7", started: Date.now() - 10000, seat: name.startsWith("review") ? "review" : "engineering",
+        workType, dispatcher: { host, session: host === "claude-code" ? "main-0" : "main-1" } };
+      save(registry, line(regs[0]) + line(run) + (live ? "" : line({ v: 1, event: "end", id: "R", at: Date.now() })));
+    };
+    const view = async (timeline = false) => {
+      await page(bid);
+      return (await render(timeline, bid, "")).app.innerHTML;
+    };
+    await t.test("审查 3：三种主会话结束都不投影正文，只在后台空闲时提示停下的时间", async () => {
+      save(github, { spec, body: "", children: [issue(11)] });
+      const pi = join(tmp, "pi-config/sessions", `--${root.slice(1).replaceAll("/", "-")}--`, "2026-12-30T00-00-00-000Z_main-1.jsonl");
+      const file = join(home, ".claude/projects", root.replace(/[^a-zA-Z0-9-]/g, "-"), "main-0.jsonl");
+      const text = "回顾：下面仅复述原问题，不需要回复。\n\n你之前问的是：如何为 SYNTH-547 重置密码？";
+      const content = [{ type: "thinking", thinking: "SYNTH-THINK" }, { type: "text", text }];
+      save(file, assistant({ stop_reason: "end_turn", content }));
+      appendFileSync(codex, event("response_item", { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text }] }) + event("event_msg", { type: "task_complete", last_agent_message: text }));
+      save(pi, line({ type: "session", version: 3, id: "main-1", timestamp: iso(20), cwd: root }) +
+        line({ type: "message", timestamp: iso(5), message: { role: "assistant", model: "pi-model", stopReason: "stop", content } }) +
+        line({ type: "message", timestamp: iso(3) }) +
+        line({ type: "label", timestamp: iso(2), label: "SYNTH-LABEL" }));
+      for (const host of ["claude-code", "codex", "pi"]) {
+        activity(host, true);
+        const busy = await view();
+        assert.match(busy, /正在审查/);
+        assert.doesNotMatch(busy, /等你|SYNTH/);
+        activity(host, false);
+        const snapshot = await page(bid);
+        if (host === "pi") assert.deepEqual(snapshot.seats[0].slice(1, 3), ["pi", "pi-model"]);
+        assert.deepEqual(snapshot.questions, []);
+        assert.doesNotMatch(JSON.stringify(snapshot) + await shell(bid), /SYNTH|回顾：|你之前问的是/);
+        for (const timeline of [false, true]) {
+          const html = (await render(timeline, bid, "")).app.innerHTML;
+          assert.match(html, /<h1>主会话停下来了，可能在等你<\/h1>/);
+          assert.match(html, /从 .*\d\d:\d\d 开始，到会话里看/);
+        }
+      }
+      save(join(root, ".codex-runs/gh-11.events.jsonl"), line({ at: Date.now() }));
+      activity("pi", true, "gh-11", "工程");
+      assert.match(await view(), /<h1>1 个派发在跑<\/h1>/);
+      activity("pi", false);
+      const lock = join(root, ".git/run-spec-verification.lock", `${process.pid}-fixture.identity`);
+      save(lock, "{}");
+      assert.match(await view(), /<h1>正在验证<\/h1>/);
+      rmSync(dirname(lock), { recursive: true });
+      assert.match(await view(), /可能在等你/);
+      appendFileSync(pi, line({ type: "message", timestamp: iso(1), message: { role: "user", content: "禁止泄露" } }));
+      assert.doesNotMatch(await view(), /可能在等你/);
+    });
+    await t.test("审查时至少关闭一张工单才提示这一批做完了", async () => {
+      activity("codex", true);
+      save(github, { spec, body: "", children: [issue(11), issue(12)] });
+      assert.match(await view(), /<h1>正在审查<\/h1>/);
+      save(github, { spec, body: "", children: [issue(11, "", true), issue(12)] });
+      assert.match(await view(), /<h1>这一批做完了，正在审查<\/h1>/);
+    });
+    await t.test("审查 4：唯一工单关闭，最后的审查和试跑优先，只有打开的 PR 才等合并", async () => {
+      const closed = { spec, body: "", children: [issue(11, "", true)] };
+      save(github, closed);
+      activity("codex", true);
+      const reviewing = await page(bid);
+      assert.equal(reviewing.end, null);
+      const timeline = (await render(true, bid, "")).app.innerHTML;
+      assert.match(timeline, /<h1>这一批做完了，正在审查<\/h1>/);
+      assert.match(timeline, /1 \/ 1 张，1 份审查在跑/);
+      activity("codex", false);
+      assert.match(await view(), /<h1>工单都关了，还没开 PR<\/h1>/);
+      for (const state of ["CLOSED", "OPEN"]) {
+        save(github, { ...closed, prs: [{ state, url: "https://github.com/sample/example/pull/9", body: "Closes #7\n\n### 遗留清单\n\n| 遗留 | 怎么触发 |\n|---|---|\n| 甲 | 先 a 后 b |\n| 乙 | 断电 |\n" }] });
+        const html = await view();
+        assert.match(html, state === "OPEN" ? /等你合并/ : /还没开 PR/);
+        if (state === "OPEN") {
+          assert.match(html, /没修的 2 条/);
+          assert.deepEqual((await page(bid)).end.left, ["甲；先 a 后 b", "乙；断电"]);
+        }
+      }
+      save(join(root, "fail-pr"), "");
+      assert.match(await view(), /暂时查不到 PR 状态/);
+      rmSync(join(root, "fail-pr"));
+      activity("codex", true, "review-7-last", "试跑");
+      assert.match(await view(), /<h1>这一批做完了，正在试跑<\/h1>/);
+    });
+    await t.test("审查 5：切回时间轴时替换待答问题并保留位置，回答后关闭抽屉", async () => {
+      activity("codex", true);
+      save(github, { spec, body: "", children: [issue(11)] });
+      const ask = (question: string) => appendFileSync(codex, event("response_item", {
+        type: "function_call", name: "request_user_input", call_id: "ask",
+        arguments: JSON.stringify({ questions: [{ question, options: [{ label: "继续" }] }] }),
+      }));
+      ask("是否继续？");
+      await page(bid);
+      const ui = await render(true, bid, "");
+      await ui.listeners.get("click")!({ target: { closest: () => ({ dataset: {}, hasAttribute: (k: string) => k === "data-ask" }) } });
+      assert.match(ui.drawer.innerHTML, /是否继续？/);
+      ui.document.hidden = false;
+      ui.drawer.scrollTop = 61;
+      ui.grid.scrollLeft = 120;
+      ask("选哪个？");
+      await ui.listeners.get("60000")!();
+      assert.match(ui.content.innerHTML, /选哪个？/);
+      assert.doesNotMatch(ui.content.innerHTML, /是否继续？/);
+      assert.equal(ui.drawer.scrollTop, 61);
+      assert.equal(ui.grid.scrollLeft, 120);
+      assert.ok(ui.state().open);
+      ask("是否继续？");
+      await ui.listeners.get("60000")!();
+      assert.match(ui.content.innerHTML, /是否继续？/);
+      appendFileSync(codex, event("event_msg", { type: "task_complete", last_agent_message: "已结束。" }));
+      await ui.listeners.get("visibilitychange")!();
+      assert.equal(ui.state().open, false);
+      assert.doesNotMatch(ui.content.innerHTML + ui.app.innerHTML, /是否继续|已结束。/);
+      assert.equal(ui.grid.scrollLeft, 120);
+    });
+    await t.test("验证进程必须仍持有该仓库日志，结束后前台下次本机轮询就更新", async (t) => {
+      activity("codex", false);
+      const ready = join(tmp, "ready"), release = join(tmp, "release");
+      const command = [process.execPath, "-e", `
+        const fs = require('node:fs');
+        fs.writeFileSync(${JSON.stringify(ready)}, '');
+        setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(7); }, 20);
+        setTimeout(() => process.exit(91), 15000);`];
+      const config = join(root, "docs/agents/run-spec.json");
+      const original = readFileSync(config, "utf8");
+      save(join(root, `.codex-runs/verify-main-${Date.now()}-${process.pid}.log`), "");
+      assert.match(await view(), /可能在等你/);
+      for (const [args, exclusiveVerification] of [
+        [["verify", "--full"], true], [["verify", "--full"], false],
+        [["pr-check", "9"], false], [["land", "11", "12"], false],
+      ] as const) await t.test(`${args.join(" ")} 排队=${exclusiveVerification}`, async () => {
+        save(config, { verificationCommand: command, prCheckCommand: command, exclusiveVerification,
+          installCommand: ["true"], symlinkDirectories: [], acceptanceRoot: "out/qa",
+          codexSandbox: "danger-full-access", dispatchScript: "unused.mjs" });
+        if (args[0] === "land") {
+          const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd });
+          git(root, "switch", "-q", "spec/7-example");
+          git(root, "config", "user.name", "Fixture");
+          git(root, "config", "user.email", "test@example.org");
+          save(join(root, ".gitignore"), ".codex-runs\ngithub.json\n");
+          git(root, "add", ".gitignore", "docs/agents/run-spec.json");
+          git(root, "commit", "-qm", "fixture");
+          for (const n of [11, 12]) {
+            const tree = `${root}.worktrees/${n}`;
+            git(root, "worktree", "add", "-q", "-b", `ticket/${n}`, tree);
+            save(join(tree, `${n}.txt`), "ticket");
+            git(tree, "add", `${n}.txt`);
+            git(tree, "commit", "-qm", `ticket ${n}`);
+          }
+        }
+        for (const file of [ready, release]) rmSync(file, { force: true });
+        const ui = await render(false, bid, "");
+        assert.match(ui.app.innerHTML, /可能在等你/);
+        const job = spawn(process.execPath, [cli, ...args], { cwd: root, env: {
+          ...process.env, HOME: home, XDG_CONFIG_HOME: join(tmp, "config"), PATH: dirname(gh) + delimiter + process.env.PATH,
+        } });
+        let output = "";
+        for (const stream of [job.stdout, job.stderr]) stream.on("data", data => output += data);
+        const done = once(job, "close");
+        try {
+          const deadline = Date.now() + 10000;
+          while (!existsSync(ready) && job.exitCode === null && Date.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve, 20));
+          assert.ok(existsSync(ready), output);
+          const snapshot = await page(bid);
+          assert.equal(snapshot.verifying, true);
+          assert.equal(snapshot.stopped, false);
+          assert.ok(!JSON.stringify(snapshot).includes(root));
+          await ui.listeners.get("3000")!();
+          assert.equal(ui.state().requests, 0);
+          ui.document.hidden = false;
+          await ui.listeners.get("3000")!();
+          assert.equal(ui.state().requests, 2);
+          assert.match(ui.app.innerHTML, /<h1>正在验证<\/h1>/);
+          assert.doesNotMatch(ui.app.innerHTML, /等你/);
+        } finally {
+          save(release, "");
+          await done;
+        }
+        assert.equal(job.exitCode, args[0] === "land" ? 1 : 7, output);
+        const before = ui.pendingSnapshots.length;
+        ui.net.down = true;
+        for (let i = 0; i < 3; i++) await ui.listeners.get("3000")!();
+        assert.equal(ui.pendingSnapshots.length, before + 1);
+        assert.match(ui.app.innerHTML, /<h1>正在验证<\/h1>/);
+        ui.net.down = false;
+        await ui.listeners.get("60000")!();
+        assert.match(ui.pendingSnapshots.at(-1)!, /<h1>正在验证<\/h1>/);
+        assert.match(ui.app.innerHTML, /可能在等你/);
+      });
+      save(config, original);
     });
     await t.test("常驻期间页面和采集代码升级，工作区消失后读取主仓安装", async () => {
       const scriptPath = join(install, "progress/page.js"),

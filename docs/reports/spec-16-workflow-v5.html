@@ -206,7 +206,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
    {
     "what": "消费仓库与本机交接",
     "tickets": [],
-    "meaning": "video-studio#117、design-system#91、PathJX-01#252 准备待合并；本机记忆保留历史，不再要求重复拆分、发布或切换。"
+    "meaning": "video-studio#117、design-system#91、仓库甲#252 准备待合并；本机记忆保留历史，不再要求重复拆分、发布或切换。"
    }
   ],
   "goals": [
@@ -232,7 +232,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
     "method": "检查 C01、D01/D03/D04/D05、G01 的每个落点；消费仓库锁文件和技能安装未改。",
     "evidence": {
      "output": "video 静态检查通过；design 静态检查 77 条文档命令零问题；Path 文档引用、链接、用语、路线图和提交检查均通过。整仓 Path make check 受离线 Go 缓存阻挡。",
-     "link": "https://github.com/JinhaoFang/PathJX-01/pull/252"
+     "link": "#"
     }
    },
    {
@@ -338,7 +338,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
    {
     "claim": "消费仓库 PR",
     "value": "三个 PR 均待用户合并",
-    "output": "video-studio#117：自有文档；design-system#91：自有文档；PathJX-01#252：自有文档。已安装版本与各共享主工作区锁文件保持原样。"
+    "output": "video-studio#117：自有文档；design-system#91：自有文档；仓库甲#252：自有文档。已安装版本与各共享主工作区锁文件保持原样。"
    },
    {
     "claim": "本轮没有执行删除或发布",
@@ -364,10 +364,10 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
     "link": "https://github.com/JinhaoFang/design-system/pull/91"
    },
    {
-    "claim": "PathJX 自有规范",
+    "claim": "仓库甲自有规范",
     "value": "PR #252，待合并",
     "output": "锁文件和当前 v4 安装未改。文档专项检查通过，整仓检查的本机环境限制见风险。",
-    "link": "https://github.com/JinhaoFang/PathJX-01/pull/252"
+    "link": "#"
    }
   ],
   "risks": [
@@ -379,9 +379,9 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
    },
    {
     "level": "warning",
-    "what": "PathJX 整仓 make check 本机环境未通过",
+    "what": "仓库甲整仓 make check 本机环境未通过",
     "impact": "文档相关五项检查已通过；整仓检查先后遇到 pnpm 软链接状态保护与缺少离线 Go 模块缓存。没有将专项通过写成整仓通过。",
-    "next": "不扩大为工具链或数据安装修复；在可用的 PathJX 环境或发布后本机 CI 补齐整仓检查。"
+    "next": "不扩大为工具链或数据安装修复；在可用的仓库甲环境或发布后本机 CI 补齐整仓检查。"
    },
    {
     "level": "warning",
@@ -398,7 +398,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
    {
     "level": "warning",
     "what": "分层效果和无记录执行仍有限制",
-    "impact": "本轮工具自测不能替代 PathJX 下一个业务 spec；被强杀或写入失败且完全没记录的执行无法还原。",
+    "impact": "本轮工具自测不能替代仓库甲下一个业务 spec；被强杀或写入失败且完全没记录的执行无法还原。",
     "next": "沿原评估表在真实业务使用后看误判、land 失败、辅助缺数与排队；不因本轮通过就宣称普遍提效。"
    }
   ],
