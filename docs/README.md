@@ -1,18 +1,20 @@
 # 文档地图
 
-| 文档 | 内容 |
+第一次来先看 [README](../README.md)。新开的会话从 [roadmap.md](roadmap.md) 看起。
+
+| 想知道 | 看哪里 |
 |---|---|
-| `../AGENTS.md` | 共同规则、角色、怎么改方法层、目录与归属（两个 agent 每次都会读） |
-| `../README.md` | 安装、版本、历史（给人看） |
-| `roadmap.md` | 目标、已定的决策、下一步和待定，**新会话从这里看起** |
-| `roles/design.md`、`roles/engineering.md` | 两个角色的判断标准、验收方法、完成标准 |
-| `agents/issue-tracker.md` | GitHub 工单的操作方法和本仓库的工单约定 |
-| `agents/run-spec.md`、`agents/run-spec.json` | 执行技能的本仓库配置 |
-| `agents/triage-labels.md`、`agents/domain.md` | Matt 技能的标签表、术语文档布局 |
-| `research/run-spec-migration.md` | 观察记录：流程每个版本在各仓库遇到的问题、分析和评估，改方法层从这里起步 |
-| `research/pathjx-rule-review/` | 规则归类的判定标准第二版（`criteria.md`）和 PathJX 规则复核明细 |
-| `research/pathjx-rule-layers.md` | 已被判定标准第二版取代的三层归类表，只作记录 |
-| `research/pstack-notes.md` | pstack 对照记录：借了什么、怎么借、哪些不用；原文在本机 `~/.claude/plugins/marketplaces/pstack-claude/plugins/pstack/` |
-| `research/rehearsal-findings.md`、`research/dispatchdock-notes.md` | 第一次彩排的发现、DispatchDock 的实测记录 |
-| `workflow/bootstrap.md` | 开局：在新仓库或已有仓库里搭起这套工作方式的步骤（写于 video-studio，路径按那边的写） |
-| `reports/` | 每个 spec 和版本的汇报，以及建仓复盘（`bootstrap-retro.*`）和 v3.1 效果评估 |
+| 这是什么、怎么装、怎么用 | [README](../README.md) |
+| 每个版本改了什么，怎么升级 | [CHANGELOG](../CHANGELOG.md)、[upgrading.md](upgrading.md) |
+| 目标、已定的决策、下一步 | [roadmap.md](roadmap.md) |
+| 在本仓库干活的规则 | [AGENTS.md](../AGENTS.md)、[roles/](roles/) |
+| 工单、标签、执行配置 | [agents/](agents/) |
+| 某条规则是怎么来的 | [observations/](observations/README.md) |
+| 每个 spec 做成了什么 | [reports/](reports/README.md) |
+| 怎么实测这两个技能 | [verification/workflow/](verification/workflow/README.md) |
+| 规则怎么归类，借鉴了 pstack 的什么 | [research/](research/) |
+| 2026 年 10 月搭起这套方式时的材料，只作记录 | [archive/](archive/) |
+
+## 仓库代号
+
+本仓库是公开的。别人看不到的使用仓库只写代号，不写名字、业务内容、用户原话和工单标题：仓库甲、仓库乙、仓库丙。代号对应哪个仓库、逐条的原始证据，都留在本机。2026-12-31 以前写进 git 历史和标签里的没有改写。

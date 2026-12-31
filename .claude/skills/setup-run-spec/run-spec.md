@@ -35,7 +35,7 @@ npx skills add JinhaoFang/agent-workflow#workflow-v8 --skill run-spec --skill se
 
 ## 执行时要知道的其他值
 
-- **框架**：各席位用到的 agent 命令行要装好并登录，`doctor` 逐个检查；配置见 [seats.md](seats.md)。
+- **框架**：各席位用到的 agent 命令行要装好并登录；`doctor` 只查装没装好和版本，登录自己确认；配置见 [seats.md](seats.md)。
 - **本机说明**：`<开发环境文档>「本机说明」`。只在某台机器上成立的坑写在那里；派发、合并或验证报环境错误时读，平时不读。
 - **独占资源**：`<值>`。同一时间只能给一张工单用的资源（例如单张 GPU），没有写"无"。用到它的工单正文写一行「独占资源：<名称>」，`run-spec` 第 2 步一次只派一张。
 - **汇报目录**：`<值>`。汇报的写法见 `run-spec` 技能里的 `report.md`。
