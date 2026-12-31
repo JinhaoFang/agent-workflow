@@ -77,8 +77,9 @@ flowchart TB
 
    ```bash
    npx skills add mattpocock/skills -a claude-code -a codex -y \
-     --skill setup-matt-pocock-skills --skill grill-with-docs --skill grilling --skill domain-modeling \
-     --skill to-spec --skill to-tickets --skill prototype --skill code-review --skill pr
+     --skill setup-matt-pocock-skills --skill grill-with-docs --skill grilling \
+     --skill domain-modeling --skill to-spec --skill to-tickets \
+     --skill prototype --skill code-review --skill pr
    npx skills add JinhaoFang/agent-workflow#workflow-v8 -a claude-code -a codex -y \
      --skill run-spec --skill setup-run-spec
    ```
